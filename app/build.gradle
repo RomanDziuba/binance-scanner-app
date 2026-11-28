@@ -3,10 +3,10 @@ plugins {
 }
 
 android {
-    namespace 'com.gps.version1'
+    namespace 'com.roman.version1'
     compileSdk 34
     defaultConfig {
-        applicationId "com.gps.version1"
+        applicationId "com.roman.version1"
         minSdk 26
         targetSdk 34
         versionCode 227
@@ -19,7 +19,7 @@ android {
     }
     applicationVariants.all { variant ->
         variant.outputs.all { output ->
-            outputFileName = "GPS_v1-" + variant.name + ".apk"
+            outputFileName = "MonsterClock_v1-" + variant.name + ".apk"
         }
     }
 }
