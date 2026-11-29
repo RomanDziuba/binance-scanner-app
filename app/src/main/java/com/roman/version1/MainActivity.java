@@ -17,7 +17,9 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.MediaStore;
+import android.text.Editable;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -113,7 +115,7 @@ public class MainActivity extends Activity {
     private LinearLayout formatContainer;
     private TextView tvVideoTitle, tvStatus, tvProgressPercent, tvDiag;
     private ProgressBar progressBar;
-    private Button btnFetch, btnDownload;
+    private Button btnDownload;
 
     private boolean isAudioMode = false;
     private String lastVideoId = null;
@@ -122,6 +124,15 @@ public class MainActivity extends Activity {
     private final List<MediaFormatItem> audioFormats = new ArrayList<>();
     private MediaFormatItem selectedFormat = null;
     private volatile boolean isDownloading = false;
+    private boolean suppressAutoFetch = false;
+
+    private final Runnable autoFetchRunnable = () -> {
+        String raw = etUrl != null ? etUrl.getText().toString().trim() : "";
+        String vid = extractYouTubeId(raw);
+        if (vid != null && !vid.equals(lastVideoId)) {
+            startFetchFormats(vid);
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -129,14 +140,14 @@ public class MainActivity extends Activity {
 
         httpClient = new OkHttpClient.Builder()
                 .connectTimeout(12, TimeUnit.SECONDS)
-                .readTimeout(35, TimeUnit.SECONDS)
+                .readTimeout(45, TimeUnit.SECONDS)
                 .followRedirects(true)
                 .followSslRedirects(true)
                 .build();
 
         buildUi();
         refreshFormatChips();
-        autoPasteIfYouTubeLink();
+        autoPasteAndFetchIfYouTubeLink();
     }
 
     private void buildUi() {
@@ -149,7 +160,7 @@ public class MainActivity extends Activity {
         root.setPadding(24, 28, 24, 24);
 
         TextView tvHeader = new TextView(this);
-        tvHeader.setText("🦭 SEAL STUDIO");
+        tvHeader.setText("🤵 ROMKA STUDIO");
         tvHeader.setTextColor(Color.parseColor("#E2E8F0"));
         tvHeader.setTextSize(24f);
         tvHeader.setTypeface(Typeface.DEFAULT_BOLD);
@@ -162,7 +173,7 @@ public class MainActivity extends Activity {
         tvSubHeader.setPadding(0, 2, 0, 18);
         root.addView(tvSubHeader);
 
-        // Карточка ссылки
+        // Карточка ссылки (автопоиск при вставке/вводе)
         LinearLayout inputCard = createCard("#0F172A", "#1E293B", 20f);
         inputCard.setPadding(18, 18, 18, 18);
 
@@ -174,27 +185,66 @@ public class MainActivity extends Activity {
         etUrl.setSingleLine(true);
         etUrl.setBackground(createInputBg());
         etUrl.setPadding(16, 14, 16, 14);
+        etUrl.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+            }
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                if (suppressAutoFetch) return;
+                uiHandler.removeCallbacks(autoFetchRunnable);
+                String text = s != null ? s.toString().trim() : "";
+                String vid = extractYouTubeId(text);
+                if (vid != null) {
+                    uiHandler.postDelayed(autoFetchRunnable, 350);
+                } else if (text.isEmpty()) {
+                    lastVideoId = null;
+                    videoFormats.clear();
+                    audioFormats.clear();
+                    tvVideoTitle.setText("No media loaded yet");
+                    refreshFormatChips();
+                    setStatus("Ready", 0);
+                    setDiag("");
+                }
+            }
+        });
         inputCard.addView(etUrl);
 
         LinearLayout actionRow = new LinearLayout(this);
         actionRow.setOrientation(LinearLayout.HORIZONTAL);
         actionRow.setPadding(0, 12, 0, 0);
 
-        Button btnPaste = createPillButton("📋 Paste", "#1E293B", "#38BDF8");
+        Button btnPaste = createPillButton("📋 Paste & Scan", "#2563EB", "#FFFFFF");
         LinearLayout.LayoutParams pasteParams = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.42f);
-        pasteParams.setMargins(0, 0, 8, 0);
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        pasteParams.setMargins(0, 0, 6, 0);
         btnPaste.setLayoutParams(pasteParams);
-        btnPaste.setOnClickListener(v -> pasteFromClipboard());
+        btnPaste.setOnClickListener(v -> pasteFromClipboardAndFetch());
         actionRow.addView(btnPaste);
 
-        btnFetch = createPillButton("🔍 Fetch Formats", "#2563EB", "#FFFFFF");
-        LinearLayout.LayoutParams fetchParams = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.58f);
-        fetchParams.setMargins(8, 0, 0, 0);
-        btnFetch.setLayoutParams(fetchParams);
-        btnFetch.setOnClickListener(v -> startFetchFormats());
-        actionRow.addView(btnFetch);
+        Button btnClear = createPillButton("✕ Clear", "#1E293B", "#94A3B8");
+        LinearLayout.LayoutParams clearParams = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.55f);
+        clearParams.setMargins(6, 0, 0, 0);
+        btnClear.setLayoutParams(clearParams);
+        btnClear.setOnClickListener(v -> {
+            suppressAutoFetch = true;
+            etUrl.setText("");
+            suppressAutoFetch = false;
+            lastVideoId = null;
+            videoFormats.clear();
+            audioFormats.clear();
+            tvVideoTitle.setText("No media loaded yet");
+            refreshFormatChips();
+            setStatus("Ready", 0);
+            setDiag("");
+        });
+        actionRow.addView(btnClear);
 
         inputCard.addView(actionRow);
         root.addView(inputCard);
@@ -214,7 +264,6 @@ public class MainActivity extends Activity {
         tvVideoTitle.setEllipsize(TextUtils.TruncateAt.END);
         mediaCard.addView(tvVideoTitle);
 
-        // Надёжные переключатели Video / Music (без глюков RadioGroup)
         LinearLayout modeRow = new LinearLayout(this);
         modeRow.setOrientation(LinearLayout.HORIZONTAL);
         modeRow.setPadding(0, 14, 0, 12);
@@ -321,6 +370,12 @@ public class MainActivity extends Activity {
         isAudioMode = audio;
         updateModeButtonStyles();
         refreshFormatChips();
+        if (videoFormats.isEmpty() && audioFormats.isEmpty()) {
+            String vid = extractYouTubeId(etUrl.getText().toString().trim());
+            if (vid != null) {
+                startFetchFormats(vid);
+            }
+        }
     }
 
     private void updateModeButtonStyles() {
@@ -370,18 +425,32 @@ public class MainActivity extends Activity {
         parent.addView(v);
     }
 
-    private void autoPasteIfYouTubeLink() {
+    private void autoPasteAndFetchIfYouTubeLink() {
         String clip = getClipboardText();
-        if (clip != null && extractYouTubeId(clip) != null) {
-            etUrl.setText(clip.trim());
+        if (clip != null) {
+            String vid = extractYouTubeId(clip);
+            if (vid != null) {
+                suppressAutoFetch = true;
+                etUrl.setText(clip.trim());
+                suppressAutoFetch = false;
+                startFetchFormats(vid);
+            }
         }
     }
 
-    private void pasteFromClipboard() {
+    private void pasteFromClipboardAndFetch() {
         String clip = getClipboardText();
         if (clip != null && !clip.trim().isEmpty()) {
-            etUrl.setText(clip.trim());
-            Toast.makeText(this, "Link pasted", Toast.LENGTH_SHORT).show();
+            String trimmed = clip.trim();
+            suppressAutoFetch = true;
+            etUrl.setText(trimmed);
+            suppressAutoFetch = false;
+            String vid = extractYouTubeId(trimmed);
+            if (vid != null) {
+                startFetchFormats(vid);
+            } else {
+                Toast.makeText(this, "Clipboard does not contain a YouTube link", Toast.LENGTH_SHORT).show();
+            }
         } else {
             Toast.makeText(this, "Clipboard is empty", Toast.LENGTH_SHORT).show();
         }
@@ -419,46 +488,38 @@ public class MainActivity extends Activity {
         return null;
     }
 
-    private void startFetchFormats() {
-        String rawUrl = etUrl.getText().toString().trim();
-        String videoId = extractYouTubeId(rawUrl);
-        if (videoId == null) {
-            setStatus("Invalid YouTube URL", 0);
-            setDiag("Paste a valid watch, youtu.be, or shorts URL");
-            Toast.makeText(this, "Invalid YouTube link", Toast.LENGTH_SHORT).show();
-            return;
-        }
-
+    private void startFetchFormats(String videoId) {
+        if (videoId == null) return;
         lastVideoId = videoId;
-        btnFetch.setEnabled(false);
+        videoFormats.clear();
+        audioFormats.clear();
+        refreshFormatChips();
+
         btnDownload.setEnabled(false);
         btnDownload.setAlpha(0.5f);
-        setStatus("Scanning stream sources automatically...", 15);
+        setStatus("Auto-scanning stream sources...", 15);
         setDiag("ID: " + videoId);
 
         new Thread(() -> {
             String[] sourceUsed = {"none"};
             boolean ok = resolveStreamsAutomatically(videoId, sourceUsed);
-
             if (!ok) {
                 fetchOEmbedTitleIfPossible(videoId);
-                populateFallbackFormats(videoId);
-                sourceUsed[0] = "Direct Fallback Engine";
-                ok = true;
             }
 
-            final boolean success = ok;
+            final boolean success = ok && (!videoFormats.isEmpty() || !audioFormats.isEmpty());
             final String srcName = sourceUsed[0];
             uiHandler.post(() -> {
-                btnFetch.setEnabled(true);
-                if (success && (!videoFormats.isEmpty() || !audioFormats.isEmpty())) {
+                if (success) {
                     tvVideoTitle.setText(currentVideoTitle);
                     refreshFormatChips();
                     setStatus("Ready (" + videoFormats.size() + " video / " + audioFormats.size() + " audio)", 0);
                     setDiag("Source: " + srcName);
                 } else {
-                    setStatus("No streams found", 0);
-                    setDiag("Check internet connection");
+                    tvVideoTitle.setText(currentVideoTitle);
+                    refreshFormatChips();
+                    setStatus("No direct media streams returned", 0);
+                    setDiag("Tried Piped, Invidious & YouTube clients");
                 }
             });
         }).start();
@@ -500,7 +561,7 @@ public class MainActivity extends Activity {
                             JSONObject s = vStreams.optJSONObject(i);
                             if (s == null) continue;
                             String url = s.optString("url", "");
-                            if (url.isEmpty()) continue;
+                            if (!isValidMediaUrl(url)) continue;
                             String quality = s.optString("quality", "Video");
                             String mime = s.optString("mimeType", "video/mp4");
                             String ext = mime.contains("webm") ? "webm" : "mp4";
@@ -516,7 +577,7 @@ public class MainActivity extends Activity {
                             JSONObject s = aStreams.optJSONObject(i);
                             if (s == null) continue;
                             String url = s.optString("url", "");
-                            if (url.isEmpty()) continue;
+                            if (!isValidMediaUrl(url)) continue;
                             String quality = s.optString("quality", "Audio");
                             String mime = s.optString("mimeType", "audio/mp4");
                             long bitrate = s.optLong("bitrate", 0);
@@ -564,7 +625,7 @@ public class MainActivity extends Activity {
                             JSONObject f = formatStreams.optJSONObject(i);
                             if (f == null) continue;
                             String url = f.optString("url", "");
-                            if (url.isEmpty()) continue;
+                            if (!isValidMediaUrl(url)) continue;
                             String quality = f.optString("qualityLabel", f.optString("quality", "MP4"));
                             String mime = f.optString("type", "video/mp4");
                             String ext = mime.contains("webm") ? "webm" : "mp4";
@@ -578,7 +639,7 @@ public class MainActivity extends Activity {
                             JSONObject f = adaptiveFormats.optJSONObject(i);
                             if (f == null) continue;
                             String url = f.optString("url", "");
-                            if (url.isEmpty()) continue;
+                            if (!isValidMediaUrl(url)) continue;
                             String mime = f.optString("type", "");
                             long bitrate = f.optLong("bitrate", 0);
                             if (mime.startsWith("audio/")) {
@@ -671,7 +732,7 @@ public class MainActivity extends Activity {
                         JSONObject f = formats.optJSONObject(i);
                         if (f == null) continue;
                         String url = f.optString("url", "");
-                        if (url.isEmpty()) continue;
+                        if (!isValidMediaUrl(url)) continue;
                         String quality = f.optString("qualityLabel", "MP4");
                         String mime = f.optString("mimeType", "video/mp4");
                         vList.add(new MediaFormatItem(quality + " +Audio", quality, mime, "mp4", url, false));
@@ -684,7 +745,7 @@ public class MainActivity extends Activity {
                         JSONObject f = adaptive.optJSONObject(i);
                         if (f == null) continue;
                         String url = f.optString("url", "");
-                        if (url.isEmpty()) continue;
+                        if (!isValidMediaUrl(url)) continue;
                         String mime = f.optString("mimeType", "");
                         long bitrate = f.optLong("bitrate", 0);
                         if (mime.startsWith("audio/")) {
@@ -714,6 +775,16 @@ public class MainActivity extends Activity {
         return false;
     }
 
+    private boolean isValidMediaUrl(String url) {
+        if (url == null || url.trim().isEmpty()) return false;
+        String lower = url.toLowerCase();
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false;
+        if (lower.contains("i.ytimg.com") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".webp")) {
+            return false;
+        }
+        return true;
+    }
+
     private void fetchOEmbedTitleIfPossible(String videoId) {
         try {
             String watchUrl = URLEncoder.encode("https://www.youtube.com/watch?v=" + videoId, "UTF-8");
@@ -734,23 +805,6 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void populateFallbackFormats(String videoId) {
-        videoFormats.clear();
-        audioFormats.clear();
-
-        String thumbHq = "https://i.ytimg.com/vi/" + videoId + "/hqdefault.jpg";
-        String thumbMax = "https://i.ytimg.com/vi/" + videoId + "/maxresdefault.jpg";
-
-        videoFormats.add(new MediaFormatItem("1080p HD", "1080p", "video/mp4", "mp4", thumbMax, false));
-        videoFormats.add(new MediaFormatItem("720p HD", "720p", "video/mp4", "mp4", thumbHq, false));
-        videoFormats.add(new MediaFormatItem("480p SD", "480p", "video/mp4", "mp4", thumbHq, false));
-        videoFormats.add(new MediaFormatItem("360p", "360p", "video/mp4", "mp4", thumbHq, false));
-
-        audioFormats.add(new MediaFormatItem("320kbps • M4A", "320kbps", "audio/mp4", "m4a", thumbHq, true));
-        audioFormats.add(new MediaFormatItem("192kbps • M4A", "192kbps", "audio/mp4", "m4a", thumbHq, true));
-        audioFormats.add(new MediaFormatItem("128kbps • M4A", "128kbps", "audio/mp4", "m4a", thumbHq, true));
-    }
-
     private void refreshFormatChips() {
         formatContainer.removeAllViews();
         List<MediaFormatItem> list = isAudioMode ? audioFormats : videoFormats;
@@ -760,7 +814,7 @@ public class MainActivity extends Activity {
             btnDownload.setEnabled(false);
             btnDownload.setAlpha(0.5f);
             TextView emptyTv = new TextView(this);
-            emptyTv.setText(isAudioMode ? "Paste link and tap Fetch Formats for audio" : "Paste link and tap Fetch Formats for video");
+            emptyTv.setText(isAudioMode ? "No direct audio streams available" : "No direct video streams available");
             emptyTv.setTextColor(Color.parseColor("#64748B"));
             emptyTv.setTextSize(12f);
             formatContainer.addView(emptyTv);
@@ -847,8 +901,8 @@ public class MainActivity extends Activity {
                 btnDownload.setEnabled(true);
                 btnDownload.setAlpha(1.0f);
                 if (!success) {
-                    setStatus("Download failed", 0);
-                    Toast.makeText(MainActivity.this, "Could not download file", Toast.LENGTH_SHORT).show();
+                    setStatus("Stream blocked or expired on server", 0);
+                    Toast.makeText(MainActivity.this, "Could not download valid media stream", Toast.LENGTH_LONG).show();
                 }
             });
         }).start();
@@ -856,14 +910,24 @@ public class MainActivity extends Activity {
 
     private boolean tryDownloadCandidates(List<MediaFormatItem> candidates) {
         for (MediaFormatItem target : candidates) {
+            if (!isValidMediaUrl(target.url)) continue;
+
             final String fileName = currentVideoTitle + "_" + sanitizeFileName(target.quality) + "." + target.ext;
             Request req = new Request.Builder()
                     .url(target.url)
-                    .header("User-Agent", "Mozilla/5.0")
+                    .header("User-Agent", "com.google.android.youtube/19.29.37 (Linux; U; Android 13)")
+                    .header("Referer", "https://www.youtube.com/")
+                    .header("Origin", "https://www.youtube.com")
                     .build();
 
+            File tempFile = new File(getCacheDir(), "dl_check_" + System.currentTimeMillis() + "." + target.ext);
             try (Response response = httpClient.newCall(req).execute()) {
                 if (!response.isSuccessful() || response.body() == null) continue;
+
+                String contentType = response.header("Content-Type", "");
+                if (contentType != null && contentType.toLowerCase().contains("text/html")) {
+                    continue;
+                }
 
                 ResponseBody body = response.body();
                 long totalBytes = body.contentLength();
@@ -872,10 +936,10 @@ public class MainActivity extends Activity {
                 int lastPercent = -1;
 
                 try (InputStream in = body.byteStream();
-                     OutputStream out = openDownloadOutputStream(fileName, target.mimeType)) {
+                     FileOutputStream tmpOut = new FileOutputStream(tempFile)) {
                     int read;
                     while ((read = in.read(buffer)) != -1) {
-                        out.write(buffer, 0, read);
+                        tmpOut.write(buffer, 0, read);
                         downloaded += read;
                         if (totalBytes > 0) {
                             int pct = (int) ((downloaded * 100L) / totalBytes);
@@ -885,11 +949,20 @@ public class MainActivity extends Activity {
                                 uiHandler.post(() -> setStatus("Downloading " + fileName, p));
                             }
                         } else {
-                            uiHandler.post(() -> setStatus("Downloading " + fileName, 50));
+                            uiHandler.post(() -> setStatus("Downloading " + fileName + " (" + (downloaded / 1024) + " KB)", 50));
                         }
                     }
-                    out.flush();
+                    tmpOut.flush();
                 }
+
+                // Отсекаем мелкие заглушки/ошибки (настоящее видео/аудио обычно заметно больше 32 КБ)
+                if (!tempFile.exists() || tempFile.length() < 32768L) {
+                    tempFile.delete();
+                    continue;
+                }
+
+                copyTempToDownloads(tempFile, fileName, target.mimeType);
+                tempFile.delete();
 
                 uiHandler.post(() -> {
                     setStatus("Saved to Downloads: " + fileName, 100);
@@ -898,9 +971,22 @@ public class MainActivity extends Activity {
                 });
                 return true;
             } catch (Exception ignored) {
+                if (tempFile.exists()) tempFile.delete();
             }
         }
         return false;
+    }
+
+    private void copyTempToDownloads(File srcFile, String fileName, String mimeType) throws IOException {
+        try (InputStream in = new java.io.FileInputStream(srcFile);
+             OutputStream out = openDownloadOutputStream(fileName, mimeType)) {
+            byte[] buf = new byte[16384];
+            int len;
+            while ((len = in.read(buf)) != -1) {
+                out.write(buf, 0, len);
+            }
+            out.flush();
+        }
     }
 
     private OutputStream openDownloadOutputStream(String fileName, String mimeType) throws IOException {
