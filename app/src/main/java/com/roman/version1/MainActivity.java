@@ -15,18 +15,23 @@ import android.bluetooth.BluetoothProfile;
 import android.bluetooth.le.BluetoothLeScanner;
 import android.bluetooth.le.ScanCallback;
 import android.bluetooth.le.ScanResult;
+import android.bluetooth.le.ScanSettings;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.location.LocationManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.view.Gravity;
 import android.widget.Button;
 import android.widget.CheckBox;
@@ -56,6 +61,7 @@ import java.util.UUID;
 public class MainActivity extends Activity {
 
     // ================== НАСТРОЙКИ ПО УМОЛЧАНИЮ ==================
+    private static final int REQUEST_PERMS_CODE = 101;
     private static final int SCAN_DURATION_MS = 8000;
     private static final int REQUESTED_MTU = 247;
     private static final int QUEUE_DELAY_MS = 120;
@@ -69,8 +75,8 @@ public class MainActivity extends Activity {
     private TextView statusTextView;
     private TableLayout telemetryTable;
     private EditText logConsole;
-    private Button btnScan, btnConnect, btnDumpGatt, btnReadRegs, btnWriteReg, btnRawHex,
-            btnScanRange, btnHeartbeatToggle, btnSaveDump, btnCopyLog, btnClearLog;
+    private Button btnPermissions, btnScan, btnConnect, btnDumpGatt, btnReadRegs, btnWriteReg,
+            btnRawHex, btnScanRange, btnHeartbeatToggle, btnSaveDump, btnCopyLog, btnClearLog;
 
     // ================== BLE СОСТОЯНИЕ ==================
     private BluetoothAdapter bluetoothAdapter;
@@ -159,6 +165,15 @@ public class MainActivity extends Activity {
         }
 
         @Override
+        public void onBatchScanResults(List<ScanResult> results) {
+            super.onBatchScanResults(results);
+            if (results == null) return;
+            for (ScanResult r : results) {
+                onScanResult(ScanSettings.CALLBACK_TYPE_ALL_MATCHES, r);
+            }
+        }
+
+        @Override
         public void onScanFailed(int errorCode) {
             super.onScanFailed(errorCode);
             isScanning = false;
@@ -203,7 +218,6 @@ public class MainActivity extends Activity {
         rootLayout.addView(mainScroll);
         setContentView(rootLayout);
 
-        checkAndRequestPermissions();
         updateTelemetryTable();
         updateUiState();
 
@@ -211,6 +225,8 @@ public class MainActivity extends Activity {
         if (currentDumpFile != null) {
             appendLog("💾 Файл дампа: " + currentDumpFile.getAbsolutePath());
         }
+
+        requestAllRequiredPermissions(false);
     }
 
     @Override
@@ -239,6 +255,10 @@ public class MainActivity extends Activity {
         statusTextView.setGravity(Gravity.CENTER);
         statusTextView.setPadding(0, 0, 0, 8);
         container.addView(statusTextView);
+
+        btnPermissions = createStyledButton("🔐 Запросить / Проверить все разрешения", "#9333EA");
+        btnPermissions.setOnClickListener(v -> requestAllRequiredPermissions(true));
+        container.addView(btnPermissions);
 
         btnScan = createStyledButton("🔍 1. Сканировать эфир", "#2563EB");
         btnScan.setOnClickListener(v -> startBleScan());
@@ -416,29 +436,83 @@ public class MainActivity extends Activity {
         telemetryTable.addView(row);
     }
 
-    // ================== РАЗРЕШЕНИЯ И ФАЙЛ ЛОГА ==================
-    private void checkAndRequestPermissions() {
+    // ================== ПОЛНЫЙ ЗАПРОС РАЗРЕШЕНИЙ ==================
+    private List<String> buildAllRequiredPermissionsList() {
         List<String> perms = new ArrayList<>();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            if (ActivityCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_SCAN) != PackageManager.PERMISSION_GRANTED) {
-                perms.add(Manifest.permission.BLUETOOTH_SCAN);
-            }
-            if (ActivityCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
-                perms.add(Manifest.permission.BLUETOOTH_CONNECT);
-            }
+            perms.add(Manifest.permission.BLUETOOTH_SCAN);
+            perms.add(Manifest.permission.BLUETOOTH_CONNECT);
+            perms.add(Manifest.permission.ACCESS_FINE_LOCATION);
+            perms.add(Manifest.permission.ACCESS_COARSE_LOCATION);
         } else {
-            if (ActivityCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-                perms.add(Manifest.permission.ACCESS_FINE_LOCATION);
-            }
+            perms.add(Manifest.permission.BLUETOOTH);
+            perms.add(Manifest.permission.BLUETOOTH_ADMIN);
+            perms.add(Manifest.permission.ACCESS_FINE_LOCATION);
+            perms.add(Manifest.permission.ACCESS_COARSE_LOCATION);
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (ActivityCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                perms.add(Manifest.permission.POST_NOTIFICATIONS);
+            perms.add(Manifest.permission.POST_NOTIFICATIONS);
+        }
+        return perms;
+    }
+
+    private void requestAllRequiredPermissions(boolean openSettingsIfBlocked) {
+        List<String> allPerms = buildAllRequiredPermissionsList();
+        List<String> missing = new ArrayList<>();
+        List<String> permanentlyDenied = new ArrayList<>();
+
+        for (String p : allPerms) {
+            if (ActivityCompat.checkSelfPermission(this, p) != PackageManager.PERMISSION_GRANTED) {
+                missing.add(p);
+                if (!ActivityCompat.shouldShowRequestPermissionRationale(this, p)) {
+                    permanentlyDenied.add(p);
+                }
             }
         }
-        if (!perms.isEmpty()) {
-            ActivityCompat.requestPermissions(this, perms.toArray(new String[0]), 101);
-            appendLog("⚠️ Запрошены разрешения: " + perms);
+
+        appendLog("🔐 Проверка разрешений (SDK " + Build.VERSION.SDK_INT + "): недостаёт=" + missing.size());
+        for (String p : allPerms) {
+            boolean granted = ActivityCompat.checkSelfPermission(this, p) == PackageManager.PERMISSION_GRANTED;
+            appendLog("   • " + p + " -> " + (granted ? "GRANTED ✅" : "DENIED ❌"));
+        }
+
+        if (!missing.isEmpty()) {
+            ActivityCompat.requestPermissions(this, missing.toArray(new String[0]), REQUEST_PERMS_CODE);
+            appendLog("📨 Отправлен системный запрос разрешений...");
+
+            if (openSettingsIfBlocked && !permanentlyDenied.isEmpty()) {
+                new AlertDialog.Builder(this)
+                        .setTitle("Разрешения заблокированы системой")
+                        .setMessage("Часть разрешений была отклонена ранее и не появляется во всплывающем окне. Открыть экран настроек приложения?")
+                        .setPositiveButton("Открыть настройки", (d, w) -> openAppSettingsPage())
+                        .setNegativeButton("Закрыть", null)
+                        .show();
+            }
+        } else if (openSettingsIfBlocked) {
+            Toast.makeText(this, "Все основные разрешения уже выданы ✅", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void openAppSettingsPage() {
+        try {
+            Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+            intent.setData(Uri.fromParts("package", getPackageName(), null));
+            startActivity(intent);
+        } catch (Exception e) {
+            appendLog("❌ Не удалось открыть настройки приложения: " + e.getMessage());
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQUEST_PERMS_CODE && permissions != null && grantResults != null) {
+            appendLog("📩 Ответ системы на запрос разрешений:");
+            for (int i = 0; i < permissions.length; i++) {
+                boolean ok = i < grantResults.length && grantResults[i] == PackageManager.PERMISSION_GRANTED;
+                appendLog("   • " + permissions[i] + " -> " + (ok ? "GRANTED ✅" : "DENIED ❌"));
+            }
+            updateUiState();
         }
     }
 
@@ -446,7 +520,8 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             return ActivityCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED;
         }
-        return ActivityCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+        return ActivityCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                || ActivityCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
     }
 
     private boolean hasConnectPermission() {
@@ -456,6 +531,19 @@ public class MainActivity extends Activity {
         return true;
     }
 
+    private boolean isLocationEnabled() {
+        try {
+            LocationManager lm = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
+            if (lm == null) return true;
+            boolean gps = lm.isProviderEnabled(LocationManager.GPS_PROVIDER);
+            boolean net = lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER);
+            return gps || net;
+        } catch (Exception e) {
+            return true;
+        }
+    }
+
+    // ================== ФАЙЛ ЛОГА ==================
     private void initDumpFile() {
         try {
             File downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
@@ -546,16 +634,29 @@ public class MainActivity extends Activity {
 
     // ================== СКАНИРОВАНИЕ И ПОДКЛЮЧЕНИЕ BLE ==================
     private void startBleScan() {
+        if (bluetoothAdapter == null) {
+            BluetoothManager bm = (BluetoothManager) getSystemService(Context.BLUETOOTH_SERVICE);
+            if (bm != null) bluetoothAdapter = bm.getAdapter();
+        }
         if (bluetoothAdapter == null || !bluetoothAdapter.isEnabled()) {
             Toast.makeText(this, "Включите Bluetooth на устройстве!", Toast.LENGTH_SHORT).show();
-            appendLog("❌ Bluetooth выключен.");
+            appendLog("❌ Bluetooth выключен или недоступен.");
             return;
+        }
+        if (!hasScanPermission()) {
+            appendLog("⚠️ Нет разрешения на BLE-сканирование. Запрашиваю...");
+            requestAllRequiredPermissions(true);
+            return;
+        }
+        if (!isLocationEnabled()) {
+            appendLog("⚠️ Геолокация (GPS) выключена — на части устройств Android BLE-сканирование без геолокации возвращает 0 устройств.");
+            Toast.makeText(this, "Рекомендуется включить Геолокацию (GPS) для BLE-сканирования", Toast.LENGTH_LONG).show();
         }
         if (bleScanner == null) {
             bleScanner = bluetoothAdapter.getBluetoothLeScanner();
         }
-        if (bleScanner == null || !hasScanPermission()) {
-            checkAndRequestPermissions();
+        if (bleScanner == null) {
+            appendLog("❌ BluetoothLeScanner == null.");
             return;
         }
 
@@ -565,11 +666,16 @@ public class MainActivity extends Activity {
         statusTextView.setText("Статус: 🔍 Сканирование BLE-эфира...");
         appendLog("🔍 Старт BLE-сканирования (" + SCAN_DURATION_MS + " мс)...");
 
+        ScanSettings settings = new ScanSettings.Builder()
+                .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+                .build();
+
         try {
-            bleScanner.startScan(scanCallback);
+            bleScanner.startScan(null, settings, scanCallback);
         } catch (Exception e) {
             isScanning = false;
             appendLog("❌ Исключение при старте сканирования: " + e.getMessage());
+            requestAllRequiredPermissions(true);
             return;
         }
 
@@ -604,7 +710,7 @@ public class MainActivity extends Activity {
                 .setItems(items, (dialog, which) -> {
                     BluetoothDevice device = scannedDevices.get(which);
                     if (!hasConnectPermission()) {
-                        checkAndRequestPermissions();
+                        requestAllRequiredPermissions(true);
                         return;
                     }
                     connectedDeviceAddress = device.getAddress();
@@ -630,7 +736,7 @@ public class MainActivity extends Activity {
 
         appendLog("🔗 Подключение к " + connectedDeviceName + " [" + device.getAddress() + "]...");
         if (!hasConnectPermission()) {
-            checkAndRequestPermissions();
+            requestAllRequiredPermissions(true);
             return;
         }
 
@@ -942,7 +1048,6 @@ public class MainActivity extends Activity {
         int crc = calcModbusCrc16(frameWithoutCrc, frameWithoutCrc.length);
         byte[] out = new byte[frameWithoutCrc.length + 2];
         System.arraycopy(frameWithoutCrc, 0, out, 0, frameWithoutCrc.length);
-        // Modbus RTU CRC идёт младшим байтом вперёд (Low byte, High byte)
         out[frameWithoutCrc.length] = (byte) (crc & 0xFF);
         out[frameWithoutCrc.length + 1] = (byte) ((crc >> 8) & 0xFF);
         return out;
@@ -1152,7 +1257,6 @@ public class MainActivity extends Activity {
                     return;
                 }
 
-                // Не копим огромную очередь, если канал перегружен
                 if (bleQueue.size() < 4) {
                     int addr = currentAddr[0];
                     byte[] pkt = buildModbusRead03(slave, addr, batchCount);
@@ -1187,7 +1291,6 @@ public class MainActivity extends Activity {
                 if (!heartbeatEnabled || !isConnected || bluetoothGatt == null) {
                     return;
                 }
-                // Отправляем только если очередь свободна и сканер не перегружает канал
                 if (bleQueue.isEmpty() && !isBleOpInFlight) {
                     byte[] hb = new byte[]{(byte) 0xAA, 0x55, 0x01, 0x00, 0x00, 0x00};
                     sendFrameToWriteChar(hb, true, "Heartbeat");
