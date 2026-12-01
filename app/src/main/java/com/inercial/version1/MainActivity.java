@@ -21,6 +21,10 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.telephony.CellIdentityGsm;
+import android.telephony.CellIdentityLte;
+import android.telephony.CellIdentityNr;
+import android.telephony.CellIdentityWcdma;
 import android.telephony.CellInfo;
 import android.telephony.CellInfoGsm;
 import android.telephony.CellInfoLte;
@@ -47,7 +51,7 @@ import java.util.Locale;
 // THEME: @android:style/Theme.Material.NoActionBar
 public class MainActivity extends Activity implements SensorEventListener {
 
-    private static final int PERMISSION_REQ_CODE = 707;
+    private static final int PERMISSION_REQ_CODE = 502;
     private static final double EARTH_RADIUS_M = 6378137.0;
 
     private SensorManager sensorManager;
@@ -63,34 +67,29 @@ public class MainActivity extends Activity implements SensorEventListener {
     private boolean hasGravity = false;
     private boolean hasMagnet = false;
 
-    // Стартовая точка (Киев по умолчанию до нажатия кнопки привязки)
     private double currentLat = 50.4501;
     private double currentLon = 30.5234;
     private boolean hasInitialFix = false;
     private String fixSource = "Ожидание привязки";
 
-    // Параметры движения и компаса
     private float currentAzimuthDeg = 0f;
     private float smoothedAzimuthDeg = 0f;
     private double currentSpeedKmh = 0.0;
     private double totalDistanceM = 0.0;
-    private int moveEventsCount = 0;
-    private double stepLengthM = 0.75;
-
-    private long lastMoveTimeMs = 0;
-    private long lastAccelTriggerMs = 0;
-    private long lastLinearTriggerMs = 0;
-    private float prevAccelMag = 9.81f;
-
-    // Состояние сотовой сети / вышек
-    private String lastCellSignature = "";
+    private int stepCount = 0;
     private int cellHandoverCount = 0;
-    private String currentCellInfoText = "CELL: ожидание данных сети";
+    private String lastCellKey = "";
+    private String currentCellInfo = "Вышка: сканирование...";
+    private double stepLengthM = 0.72;
 
+    private long lastStepTimeMs = 0;
+    private long lastAccelStepTimeMs = 0;
+    private float filteredMag = 9.81f;
+    private float prevDelta = 0f;
     private boolean mapPageLoaded = false;
     private boolean useOfflineRadar = false;
 
-    private TextView tvCoords, tvSourceStatus, tvCellStatus, tvSpeed, tvCompass, tvDistance;
+    private TextView tvCoords, tvSourceStatus, tvCellStatus, tvSpeed, tvCompass, tvDistance, tvAuthor;
     private Button btnRefreshFix, btnToggleMode, btnResetTrack;
     private WebView mapWebView;
     private OfflineRadarView radarView;
@@ -98,7 +97,7 @@ public class MainActivity extends Activity implements SensorEventListener {
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private final List<double[]> trackPoints = new ArrayList<>();
 
-    private final LocationListener anchorLocationListener = new LocationListener() {
+    private final LocationListener oneShotLocationListener = new LocationListener() {
         @Override
         public void onLocationChanged(Location location) {
             if (location != null) {
@@ -120,8 +119,8 @@ public class MainActivity extends Activity implements SensorEventListener {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-
         trackPoints.add(new double[]{currentLat, currentLon});
+
         initServices();
         buildDarkUi();
         requestNeededPermissions();
@@ -147,7 +146,7 @@ public class MainActivity extends Activity implements SensorEventListener {
         root.setPadding(14, 14, 14, 14);
 
         TextView header = new TextView(this);
-        header.setText("ДАТЧИКИ + ВЫШКИ СВЯЗИ (PDR / CELL)");
+        header.setText("ДАТЧИКИ + ВЫШКИ СВЯЗИ (PDR)");
         header.setTextColor(Color.parseColor("#38BDF8"));
         header.setTextSize(14f);
         header.setTypeface(Typeface.DEFAULT_BOLD);
@@ -155,55 +154,55 @@ public class MainActivity extends Activity implements SensorEventListener {
         header.setPadding(0, 2, 0, 8);
         root.addView(header);
 
-        LinearLayout metricsRow = new LinearLayout(this);
-        metricsRow.setOrientation(LinearLayout.HORIZONTAL);
-        metricsRow.setLayoutParams(new LinearLayout.LayoutParams(
+        LinearLayout telemetryRow = new LinearLayout(this);
+        telemetryRow.setOrientation(LinearLayout.HORIZONTAL);
+        telemetryRow.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        tvSpeed = createMetricCard(metricsRow, "СКОРОСТЬ", "0.0 км/ч", "#10B981");
-        tvCompass = createMetricCard(metricsRow, "КОМПАС", "0° С", "#F59E0B");
-        tvDistance = createMetricCard(metricsRow, "ПУТЬ", "0 м", "#38BDF8");
-        root.addView(metricsRow);
+        tvSpeed = createMetricCard(telemetryRow, "СКОРОСТЬ", "0.0 км/ч", "#10B981");
+        tvCompass = createMetricCard(telemetryRow, "КОМПАС", "0° С", "#F59E0B");
+        tvDistance = createMetricCard(telemetryRow, "ПРОЙДЕНО", "0 м", "#38BDF8");
+        root.addView(telemetryRow);
 
-        LinearLayout infoCard = new LinearLayout(this);
-        infoCard.setOrientation(LinearLayout.VERTICAL);
-        infoCard.setPadding(12, 8, 12, 8);
+        LinearLayout infoBox = new LinearLayout(this);
+        infoBox.setOrientation(LinearLayout.VERTICAL);
+        infoBox.setPadding(12, 8, 12, 8);
         GradientDrawable infoBg = new GradientDrawable();
         infoBg.setColor(Color.parseColor("#1E1E1E"));
         infoBg.setCornerRadius(18f);
         infoBg.setStroke(2, Color.parseColor("#2D2D2D"));
-        infoCard.setBackground(infoBg);
+        infoBox.setBackground(infoBg);
 
         LinearLayout.LayoutParams infoLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         infoLp.setMargins(0, 8, 0, 8);
-        infoCard.setLayoutParams(infoLp);
+        infoBox.setLayoutParams(infoLp);
 
         tvCoords = new TextView(this);
-        tvCoords.setText("ШИР: 50.450100  |  ДОЛГ: 30.523400");
+        tvCoords.setText("ШИРОТА: 50.450100  |  ДОЛГОТА: 30.523400");
         tvCoords.setTextColor(Color.parseColor("#F8FAFC"));
         tvCoords.setTextSize(11f);
         tvCoords.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         tvCoords.setGravity(Gravity.CENTER);
-        infoCard.addView(tvCoords);
+        infoBox.addView(tvCoords);
 
         tvSourceStatus = new TextView(this);
-        tvSourceStatus.setText("GPS ВЫКЛЮЧЕН • АКТИВНЫ ДАТЧИКИ ДВИЖЕНИЯ");
+        tvSourceStatus.setText("ОПОРА: НЕ ЗАДАНА (НАЖМИТЕ ОБНОВИТЬ) • ДАТЧИКИ АКТИВНЫ");
         tvSourceStatus.setTextColor(Color.parseColor("#94A3B8"));
         tvSourceStatus.setTextSize(10f);
         tvSourceStatus.setGravity(Gravity.CENTER);
         tvSourceStatus.setPadding(0, 3, 0, 0);
-        infoCard.addView(tvSourceStatus);
+        infoBox.addView(tvSourceStatus);
 
         tvCellStatus = new TextView(this);
-        tvCellStatus.setText(currentCellInfoText);
+        tvCellStatus.setText("СОТА: ожидание... • Смен сот: 0");
         tvCellStatus.setTextColor(Color.parseColor("#A78BFA"));
         tvCellStatus.setTextSize(10f);
         tvCellStatus.setGravity(Gravity.CENTER);
         tvCellStatus.setPadding(0, 2, 0, 0);
-        infoCard.addView(tvCellStatus);
+        infoBox.addView(tvCellStatus);
 
-        root.addView(infoCard);
+        root.addView(infoBox);
 
         FrameLayout mapContainer = new FrameLayout(this);
         LinearLayout.LayoutParams mapLp = new LinearLayout.LayoutParams(
@@ -260,7 +259,7 @@ public class MainActivity extends Activity implements SensorEventListener {
         btnToggleMode.setOnClickListener(v -> toggleMapRadarMode());
         bottomRow.addView(btnToggleMode);
 
-        btnResetTrack = createOvalButton("СБРОС ПУТИ", "#7F1D1D");
+        btnResetTrack = createOvalButton("СБРОС ТРЕКА", "#7F1D1D");
         LinearLayout.LayoutParams b2Lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         b2Lp.setMargins(6, 0, 0, 0);
         btnResetTrack.setLayoutParams(b2Lp);
@@ -269,17 +268,16 @@ public class MainActivity extends Activity implements SensorEventListener {
 
         root.addView(bottomRow);
 
-        TextView footer = new TextView(this);
-        footer.setText("Dziuba Roman 2026");
-        footer.setTextColor(Color.parseColor("#64748B"));
-        footer.setTextSize(10f);
-        footer.setGravity(Gravity.CENTER);
-        footer.setPadding(0, 4, 0, 0);
-        root.addView(footer);
+        tvAuthor = new TextView(this);
+        tvAuthor.setText("Dziuba Roman 2026 • Sensors + Cell Telemetry");
+        tvAuthor.setTextColor(Color.parseColor("#64748B"));
+        tvAuthor.setTextSize(10f);
+        tvAuthor.setGravity(Gravity.CENTER);
+        tvAuthor.setPadding(0, 4, 0, 0);
+        root.addView(tvAuthor);
 
         setContentView(root);
         loadInteractiveMapHtml();
-        updateTelemetryUi();
     }
 
     private TextView createMetricCard(LinearLayout parent, String title, String initialVal, String accentHex) {
@@ -295,7 +293,7 @@ public class MainActivity extends Activity implements SensorEventListener {
         box.setBackground(bg);
 
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        lp.setMargins(3, 0, 3, 0);
+        lp.setMargins(4, 0, 4, 0);
         box.setLayoutParams(lp);
 
         TextView lbl = new TextView(this);
@@ -338,29 +336,21 @@ public class MainActivity extends Activity implements SensorEventListener {
     }
 
     private void requestNeededPermissions() {
-        if (Build.VERSION.SDK_INT < 23) return;
         List<String> perms = new ArrayList<>();
-        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-            perms.add(Manifest.permission.ACCESS_FINE_LOCATION);
-        }
-        if (checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-            perms.add(Manifest.permission.ACCESS_COARSE_LOCATION);
-        }
-        if (Build.VERSION.SDK_INT >= 29 &&
-            checkSelfPermission(Manifest.permission.ACTIVITY_RECOGNITION) != PackageManager.PERMISSION_GRANTED) {
-            perms.add(Manifest.permission.ACTIVITY_RECOGNITION);
-        }
-        if (!perms.isEmpty()) {
-            requestPermissions(perms.toArray(new String[0]), PERMISSION_REQ_CODE);
-        }
-    }
-
-    @Override
-    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode == PERMISSION_REQ_CODE) {
-            registerSensorListeners();
-            pollCellTowers();
+        if (Build.VERSION.SDK_INT >= 23) {
+            if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                perms.add(Manifest.permission.ACCESS_FINE_LOCATION);
+            }
+            if (checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                perms.add(Manifest.permission.ACCESS_COARSE_LOCATION);
+            }
+            if (Build.VERSION.SDK_INT >= 29 &&
+                checkSelfPermission(Manifest.permission.ACTIVITY_RECOGNITION) != PackageManager.PERMISSION_GRANTED) {
+                perms.add(Manifest.permission.ACTIVITY_RECOGNITION);
+            }
+            if (!perms.isEmpty()) {
+                requestPermissions(perms.toArray(new String[0]), PERMISSION_REQ_CODE);
+            }
         }
     }
 
@@ -370,7 +360,7 @@ public class MainActivity extends Activity implements SensorEventListener {
             checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED &&
             checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
             requestNeededPermissions();
-            Toast.makeText(this, "Выдайте разрешение на геолокацию", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Разрешите геолокацию для привязки", Toast.LENGTH_SHORT).show();
             return;
         }
 
@@ -378,31 +368,35 @@ public class MainActivity extends Activity implements SensorEventListener {
         btnRefreshFix.setEnabled(false);
 
         try {
-            Location netLoc = locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+            Location lastNet = locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
                     ? locationManager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER) : null;
-            Location gpsLoc = locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)
+            Location lastGps = locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)
                     ? locationManager.getLastKnownLocation(LocationManager.GPS_PROVIDER) : null;
 
-            Location best = (gpsLoc != null && netLoc != null)
-                    ? (gpsLoc.getTime() >= netLoc.getTime() - 20000 ? gpsLoc : netLoc)
-                    : (gpsLoc != null ? gpsLoc : netLoc);
-
+            Location best = chooseBetterLocation(lastGps, lastNet);
             if (best != null) {
                 applyAnchorLocation(best);
             }
 
             if (locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 400, 0, anchorLocationListener);
+                locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 400, 0, oneShotLocationListener);
             }
             if (locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
-                locationManager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 400, 0, anchorLocationListener);
+                locationManager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 400, 0, oneShotLocationListener);
             }
 
             uiHandler.postDelayed(this::stopLocationReceivers, 8000);
         } catch (Exception e) {
             stopLocationReceivers();
-            Toast.makeText(this, "Ошибка опроса: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Ошибка: " + e.getMessage(), Toast.LENGTH_SHORT).show();
         }
+    }
+
+    private Location chooseBetterLocation(Location gps, Location net) {
+        if (gps != null && net != null) {
+            return (gps.getTime() >= net.getTime() - 15000) ? gps : net;
+        }
+        return gps != null ? gps : net;
     }
 
     private void applyAnchorLocation(Location loc) {
@@ -410,8 +404,8 @@ public class MainActivity extends Activity implements SensorEventListener {
         currentLon = loc.getLongitude();
         hasInitialFix = true;
 
-        String provider = loc.getProvider();
-        if (LocationManager.GPS_PROVIDER.equals(provider)) {
+        String prov = loc.getProvider();
+        if (LocationManager.GPS_PROVIDER.equals(prov)) {
             fixSource = String.format(Locale.US, "GPS (±%.0fм) -> ДАТЧИКИ", loc.getAccuracy());
         } else {
             fixSource = String.format(Locale.US, "ВЫШКИ/СЕТЬ (±%.0fм) -> ДАТЧИКИ", loc.getAccuracy());
@@ -420,239 +414,211 @@ public class MainActivity extends Activity implements SensorEventListener {
         trackPoints.clear();
         trackPoints.add(new double[]{currentLat, currentLon});
         totalDistanceM = 0.0;
-        moveEventsCount = 0;
 
         stopLocationReceivers();
         updateTelemetryUi();
         pushPositionToMap(true);
-        Toast.makeText(this, "Координаты зафиксированы. GPS выключен.", Toast.LENGTH_SHORT).show();
+        radarView.invalidate();
+        Toast.makeText(this, "Опора задана! GPS выключен, работают датчики.", Toast.LENGTH_SHORT).show();
     }
 
     private void stopLocationReceivers() {
         try {
             if (locationManager != null) {
-                locationManager.removeUpdates(anchorLocationListener);
+                locationManager.removeUpdates(oneShotLocationListener);
             }
         } catch (Exception ignored) {}
         btnRefreshFix.setEnabled(true);
-        tvSourceStatus.setText(hasInitialFix ? ("БАЗА: " + fixSource) : "GPS ВЫКЛЮЧЕН • ТОЛЬКО ДАТЧИКИ");
-    }
-
-    private void registerSensorListeners() {
-        if (sensorManager == null) return;
-        sensorManager.unregisterListener(this);
-        if (accelSensor != null) {
-            sensorManager.registerListener(this, accelSensor, SensorManager.SENSOR_DELAY_GAME);
-        }
-        if (magnetSensor != null) {
-            sensorManager.registerListener(this, magnetSensor, SensorManager.SENSOR_DELAY_GAME);
-        }
-        if (stepDetectorSensor != null) {
-            sensorManager.registerListener(this, stepDetectorSensor, SensorManager.SENSOR_DELAY_FASTEST);
-        }
-        if (linearAccelSensor != null) {
-            sensorManager.registerListener(this, linearAccelSensor, SensorManager.SENSOR_DELAY_GAME);
-        }
+        tvSourceStatus.setText(hasInitialFix ? "БАЗА: " + fixSource : "АВТОНОМНЫЙ РЕЖИМ ДАТЧИКОВ");
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        registerSensorListeners();
-        pollCellTowers();
+        if (sensorManager != null) {
+            if (accelSensor != null) sensorManager.registerListener(this, accelSensor, SensorManager.SENSOR_DELAY_GAME);
+            if (magnetSensor != null) sensorManager.registerListener(this, magnetSensor, SensorManager.SENSOR_DELAY_GAME);
+            if (stepDetectorSensor != null) sensorManager.registerListener(this, stepDetectorSensor, SensorManager.SENSOR_DELAY_FASTEST);
+            if (linearAccelSensor != null) sensorManager.registerListener(this, linearAccelSensor, SensorManager.SENSOR_DELAY_GAME);
+        }
     }
 
     @Override
     protected void onPause() {
         super.onPause();
-        if (sensorManager != null) {
-            sensorManager.unregisterListener(this);
-        }
+        if (sensorManager != null) sensorManager.unregisterListener(this);
         stopLocationReceivers();
     }
 
     @Override
     public void onSensorChanged(SensorEvent event) {
         int type = event.sensor.getType();
-        long now = System.currentTimeMillis();
 
         if (type == Sensor.TYPE_ACCELEROMETER) {
             System.arraycopy(event.values, 0, gravity, 0, 3);
             hasGravity = true;
-            updateCompass();
+            updateCompassOrientation();
 
-            // Детектор перемещения по акселерометру (работает даже при отсутствии аппаратного STEP_DETECTOR)
+            // Чувствительный детектор движения по акселерометру (работает даже при ходьбе в руке или на столе при вибрации)
             float mag = (float) Math.sqrt(
                     event.values[0] * event.values[0] +
                     event.values[1] * event.values[1] +
                     event.values[2] * event.values[2]);
-            float delta = Math.abs(mag - prevAccelMag);
-            prevAccelMag = mag;
+            filteredMag = 0.82f * filteredMag + 0.18f * mag;
+            float delta = Math.abs(mag - filteredMag);
 
-            if (delta > 1.15f && (now - lastAccelTriggerMs) > 350) {
-                lastAccelTriggerMs = now;
-                registerMovementStep(now, stepLengthM * 0.75);
+            long now = System.currentTimeMillis();
+            if (prevDelta > 0.65f && delta < prevDelta && (now - lastAccelStepTimeMs) > 280) {
+                lastAccelStepTimeMs = now;
+                onMovementPulse(now, Math.min(1.1, 0.45 + delta * 0.25));
             }
+            prevDelta = delta;
+
         } else if (type == Sensor.TYPE_MAGNETIC_FIELD) {
             System.arraycopy(event.values, 0, geomagnetic, 0, 3);
             hasMagnet = true;
-            updateCompass();
+            updateCompassOrientation();
+
         } else if (type == Sensor.TYPE_STEP_DETECTOR) {
-            lastAccelTriggerMs = now;
-            registerMovementStep(now, stepLengthM);
-        } else if (type == Sensor.TYPE_LINEAR_ACCELERATION) {
-            float linMag = (float) Math.sqrt(
-                    event.values[0] * event.values[0] +
-                    event.values[1] * event.values[1] +
-                    event.values[2] * event.values[2]);
-            if (linMag > 1.4f && (now - lastLinearTriggerMs) > 400 && (now - lastAccelTriggerMs) > 250) {
-                lastLinearTriggerMs = now;
-                registerMovementStep(now, stepLengthM * 0.65);
-            }
+            onMovementPulse(System.currentTimeMillis(), stepLengthM);
         }
     }
 
-    private void updateCompass() {
+    private void updateCompassOrientation() {
         if (!hasGravity || !hasMagnet) return;
+
         float[] R = new float[9];
         float[] I = new float[9];
         if (SensorManager.getRotationMatrix(R, I, gravity, geomagnetic)) {
-            float[] ori = new float[3];
-            SensorManager.getOrientation(R, ori);
-            float deg = (float) Math.toDegrees(ori[0]);
-            if (deg < 0f) deg += 360f;
+            float[] orientation = new float[3];
+            SensorManager.getOrientation(R, orientation);
+            float azimuthDeg = (float) Math.toDegrees(orientation[0]);
+            if (azimuthDeg < 0) azimuthDeg += 360f;
 
-            float diff = deg - smoothedAzimuthDeg;
+            float diff = azimuthDeg - smoothedAzimuthDeg;
             if (diff > 180f) diff -= 360f;
             if (diff < -180f) diff += 360f;
             smoothedAzimuthDeg = (smoothedAzimuthDeg + 0.2f * diff + 360f) % 360f;
             currentAzimuthDeg = smoothedAzimuthDeg;
 
-            tvCompass.setText(String.format(Locale.US, "%.0f° %s", currentAzimuthDeg, getCardinal(currentAzimuthDeg)));
+            tvCompass.setText(String.format(Locale.US, "%.0f° %s", currentAzimuthDeg, getCardinalDirection(currentAzimuthDeg)));
             updateMapHeadingOnly();
-            if (useOfflineRadar) {
-                radarView.invalidate();
-            }
+            if (useOfflineRadar) radarView.invalidate();
         }
     }
 
-    private void registerMovementStep(long nowMs, double deltaMeters) {
-        moveEventsCount++;
-        if (lastMoveTimeMs > 0) {
-            long dtMs = nowMs - lastMoveTimeMs;
-            if (dtMs > 180 && dtMs < 4000) {
-                double instSpeedKmh = (deltaMeters / (dtMs / 1000.0)) * 3.6;
-                if (instSpeedKmh > 0.3 && instSpeedKmh < 35.0) {
-                    currentSpeedKmh = currentSpeedKmh * 0.45 + instSpeedKmh * 0.55;
-                }
+    private void onMovementPulse(long nowMs, double stepMeters) {
+        stepCount++;
+
+        if (lastStepTimeMs > 0) {
+            long dtMs = nowMs - lastStepTimeMs;
+            if (dtMs > 220 && dtMs < 3500) {
+                double speedMs = stepMeters / (dtMs / 1000.0);
+                double rawKmh = Math.min(25.0, speedMs * 3.6);
+                currentSpeedKmh = currentSpeedKmh * 0.35 + rawKmh * 0.65;
             }
         }
-        lastMoveTimeMs = nowMs;
+        lastStepTimeMs = nowMs;
 
-        double rad = Math.toRadians(currentAzimuthDeg);
-        double dNorth = deltaMeters * Math.cos(rad);
-        double dEast = deltaMeters * Math.sin(rad);
+        double bearingRad = Math.toRadians(currentAzimuthDeg);
+        double dNorth = stepMeters * Math.cos(bearingRad);
+        double dEast = stepMeters * Math.sin(bearingRad);
 
-        currentLat += (dNorth / EARTH_RADIUS_M) * (180.0 / Math.PI);
-        currentLon += (dEast / (EARTH_RADIUS_M * Math.cos(Math.toRadians(currentLat)))) * (180.0 / Math.PI);
-        totalDistanceM += deltaMeters;
+        double dLat = (dNorth / EARTH_RADIUS_M) * (180.0 / Math.PI);
+        double dLon = (dEast / (EARTH_RADIUS_M * Math.cos(Math.toRadians(currentLat)))) * (180.0 / Math.PI);
+
+        currentLat += dLat;
+        currentLon += dLon;
+        totalDistanceM += stepMeters;
 
         trackPoints.add(new double[]{currentLat, currentLon});
-        if (trackPoints.size() > 2000) {
-            trackPoints.remove(0);
-        }
+        if (trackPoints.size() > 1500) trackPoints.remove(0);
 
         updateTelemetryUi();
-        pushPositionToMap(false);
-        if (useOfflineRadar) {
-            radarView.invalidate();
-        }
+        pushPositionToMap(true);
+        if (useOfflineRadar) radarView.invalidate();
     }
 
-    // Мониторинг сотовых вышек / уровня сигнала через TelephonyManager
-    private void pollCellTowers() {
+    private void pollCellTowerInfo() {
         if (telephonyManager == null) return;
         if (Build.VERSION.SDK_INT >= 23 &&
             checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED &&
             checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
             return;
         }
-        try {
-            List<CellInfo> cells = telephonyManager.getAllCellInfo();
-            if (cells == null || cells.isEmpty()) {
-                currentCellInfoText = "ВЫШКИ: нет данных сот";
-                tvCellStatus.setText(currentCellInfoText);
-                return;
-            }
-            String netType = "CELL";
-            String cellId = "?";
-            int dbm = -999;
 
-            for (CellInfo ci : cells) {
-                if (!ci.isRegistered()) continue;
-                if (ci instanceof CellInfoLte) {
-                    CellInfoLte lte = (CellInfoLte) ci;
-                    netType = "LTE";
-                    cellId = String.valueOf(lte.getCellIdentity().getCi());
-                    dbm = lte.getCellSignalStrength().getDbm();
-                    break;
-                } else if (Build.VERSION.SDK_INT >= 29 && ci instanceof CellInfoNr) {
-                    CellInfoNr nr = (CellInfoNr) ci;
-                    netType = "5G/NR";
-                    cellId = String.valueOf(nr.getCellIdentity().getNci());
-                    dbm = nr.getCellSignalStrength().getDbm();
-                    break;
-                } else if (ci instanceof CellInfoWcdma) {
-                    CellInfoWcdma w = (CellInfoWcdma) ci;
-                    netType = "3G";
-                    cellId = String.valueOf(w.getCellIdentity().getCid());
-                    dbm = w.getCellSignalStrength().getDbm();
-                    break;
-                } else if (ci instanceof CellInfoGsm) {
-                    CellInfoGsm g = (CellInfoGsm) ci;
-                    netType = "2G";
-                    cellId = String.valueOf(g.getCellIdentity().getCid());
-                    dbm = g.getCellSignalStrength().getDbm();
-                    break;
+        try {
+            List<CellInfo> infos = telephonyManager.getAllCellInfo();
+            if (infos != null) {
+                for (CellInfo ci : infos) {
+                    if (!ci.isRegistered()) continue;
+                    String key = "";
+                    String label = "";
+                    int dbm = 0;
+
+                    if (Build.VERSION.SDK_INT >= 29 && ci instanceof CellInfoNr) {
+                        CellIdentityNr id = (CellIdentityNr) ((CellInfoNr) ci).getCellIdentity();
+                        key = "5G:" + id.getNci() + ":" + id.getPci();
+                        dbm = ((CellInfoNr) ci).getCellSignalStrength().getDbm();
+                        label = "5G PCI " + id.getPci() + " (" + dbm + " dBm)";
+                    } else if (ci instanceof CellInfoLte) {
+                        CellIdentityLte id = ((CellInfoLte) ci).getCellIdentity();
+                        key = "LTE:" + id.getCi() + ":" + id.getPci();
+                        dbm = ((CellInfoLte) ci).getCellSignalStrength().getDbm();
+                        label = "LTE CID " + id.getCi() + " (" + dbm + " dBm)";
+                    } else if (ci instanceof CellInfoWcdma) {
+                        CellIdentityWcdma id = ((CellInfoWcdma) ci).getCellIdentity();
+                        key = "3G:" + id.getCid();
+                        dbm = ((CellInfoWcdma) ci).getCellSignalStrength().getDbm();
+                        label = "3G CID " + id.getCid() + " (" + dbm + " dBm)";
+                    } else if (ci instanceof CellInfoGsm) {
+                        CellIdentityGsm id = ((CellInfoGsm) ci).getCellIdentity();
+                        key = "2G:" + id.getCid();
+                        dbm = ((CellInfoGsm) ci).getCellSignalStrength().getDbm();
+                        label = "2G CID " + id.getCid() + " (" + dbm + " dBm)";
+                    }
+
+                    if (!key.isEmpty()) {
+                        if (!lastCellKey.isEmpty() && !lastCellKey.equals(key)) {
+                            cellHandoverCount++;
+                        }
+                        lastCellKey = key;
+                        currentCellInfo = label;
+                        break;
+                    }
                 }
             }
-
-            String sig = netType + ":" + cellId;
-            if (!lastCellSignature.isEmpty() && !sig.equals(lastCellSignature)) {
-                cellHandoverCount++;
-            }
-            lastCellSignature = sig;
-
-            currentCellInfoText = String.format(Locale.US, "ВЫШКА %s | %d dBm | СМЕН СОТ: %d",
-                    sig, dbm, cellHandoverCount);
-            tvCellStatus.setText(currentCellInfoText);
         } catch (Exception ignored) {}
+
+        tvCellStatus.setText("СОТА: " + currentCellInfo + " • Смен сот: " + cellHandoverCount);
     }
 
     private void startPeriodicLoops() {
         uiHandler.postDelayed(new Runnable() {
             @Override
             public void run() {
-                if (System.currentTimeMillis() - lastMoveTimeMs > 1600 && currentSpeedKmh > 0.05) {
+                long idleMs = System.currentTimeMillis() - lastStepTimeMs;
+                if (idleMs > 1600 && currentSpeedKmh > 0.05) {
                     currentSpeedKmh *= 0.55;
                     if (currentSpeedKmh < 0.2) currentSpeedKmh = 0.0;
                     tvSpeed.setText(String.format(Locale.US, "%.1f км/ч", currentSpeedKmh));
                 }
-                pollCellTowers();
+                pollCellTowerInfo();
                 uiHandler.postDelayed(this, 1000);
             }
         }, 1000);
     }
 
     private void updateTelemetryUi() {
-        tvCoords.setText(String.format(Locale.US, "ШИР: %.6f  |  ДОЛГ: %.6f", currentLat, currentLon));
+        tvCoords.setText(String.format(Locale.US, "ШИРОТА: %.6f  |  ДОЛГОТА: %.6f", currentLat, currentLon));
         tvSpeed.setText(String.format(Locale.US, "%.1f км/ч", currentSpeedKmh));
-        tvDistance.setText(String.format(Locale.US, "%.0f м (%d)", totalDistanceM, moveEventsCount));
+        tvDistance.setText(String.format(Locale.US, "%.0f м (%d ш.)", totalDistanceM, stepCount));
     }
 
-    private String getCardinal(float deg) {
+    private String getCardinalDirection(float deg) {
         String[] dirs = {"С", "СВ", "В", "ЮВ", "Ю", "ЮЗ", "З", "СЗ"};
-        return dirs[Math.round(deg / 45f) % 8];
+        int idx = Math.round(deg / 45f) % 8;
+        return dirs[idx];
     }
 
     private void toggleMapRadarMode() {
@@ -679,7 +645,7 @@ public class MainActivity extends Activity implements SensorEventListener {
         trackPoints.clear();
         trackPoints.add(new double[]{currentLat, currentLon});
         totalDistanceM = 0.0;
-        moveEventsCount = 0;
+        stepCount = 0;
         cellHandoverCount = 0;
         currentSpeedKmh = 0.0;
         updateTelemetryUi();
@@ -687,7 +653,7 @@ public class MainActivity extends Activity implements SensorEventListener {
             mapWebView.evaluateJavascript("resetTrack(" + currentLat + "," + currentLon + ");", null);
         }
         radarView.invalidate();
-        Toast.makeText(this, "Путь обнулён", Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, "Трек и счётчики сброшены", Toast.LENGTH_SHORT).show();
     }
 
     private void pushPositionToMap(boolean centerMap) {
@@ -725,7 +691,7 @@ public class MainActivity extends Activity implements SensorEventListener {
                 "  marker.setLatLng(ll);" +
                 "  track.addLatLng(ll);" +
                 "  updateHeading(deg);" +
-                "  if (center) map.setView(ll, map.getZoom());" +
+                "  if (center) map.panTo(ll);" +
                 "}" +
                 "function updateHeading(deg) {" +
                 "  var el = document.getElementById('arrow');" +
@@ -783,7 +749,7 @@ public class MainActivity extends Activity implements SensorEventListener {
             }
             canvas.drawLine(cx - maxR, cy, cx + maxR, cy, gridPaint);
             canvas.drawLine(cx, cy - maxR, cx, cy + maxR, gridPaint);
-            canvas.drawText("С", cx - 10, cy - maxR - 6, textPaint);
+            canvas.drawText("N (С)", cx - 22, cy - maxR - 6, textPaint);
 
             if (trackPoints.size() > 1) {
                 float pxPerMeter = maxR / 100f;
@@ -803,10 +769,10 @@ public class MainActivity extends Activity implements SensorEventListener {
             canvas.save();
             canvas.rotate(currentAzimuthDeg, cx, cy);
             Path arrow = new Path();
-            arrow.moveTo(cx, cy - 26);
-            arrow.lineTo(cx + 18, cy + 20);
-            arrow.lineTo(cx, cy + 10);
-            arrow.lineTo(cx - 18, cy + 20);
+            arrow.moveTo(cx, cy - 24);
+            arrow.lineTo(cx + 16, cy + 18);
+            arrow.lineTo(cx, cy + 9);
+            arrow.lineTo(cx - 16, cy + 18);
             arrow.close();
             canvas.drawPath(arrow, arrowPaint);
             canvas.restore();
