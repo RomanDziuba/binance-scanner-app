@@ -64,7 +64,7 @@ public class MainActivity extends Activity {
     private static final int REQUEST_PERMS_CODE = 101;
     private static final int SCAN_DURATION_MS = 8000;
     private static final int REQUESTED_MTU = 247;
-    private static final int QUEUE_DELAY_MS = 120;
+    private static final int QUEUE_DELAY_MS = 140;
     private static final int DEFAULT_HEARTBEAT_MS = 2500;
     private static final int MAX_CONSOLE_CHARS = 80000;
 
@@ -75,8 +75,8 @@ public class MainActivity extends Activity {
     private TextView statusTextView;
     private TableLayout telemetryTable;
     private EditText logConsole;
-    private Button btnPermissions, btnScan, btnConnect, btnDumpGatt, btnReadRegs, btnWriteReg,
-            btnRawHex, btnScanRange, btnHeartbeatToggle, btnSaveDump, btnCopyLog, btnClearLog;
+    private Button btnPermissions, btnScan, btnConnect, btnDumpGatt, btnQuickProbe, btnReadRegs,
+            btnWriteReg, btnRawHex, btnScanRange, btnHeartbeatToggle, btnSaveDump, btnCopyLog, btnClearLog;
 
     // ================== BLE СОСТОЯНИЕ ==================
     private BluetoothAdapter bluetoothAdapter;
@@ -84,6 +84,7 @@ public class MainActivity extends Activity {
     private BluetoothGatt bluetoothGatt;
     private BluetoothGattCharacteristic writeCharacteristic = null;
     private BluetoothGattCharacteristic notifyCharacteristic = null;
+    private BluetoothGattCharacteristic extraNotifyCharacteristic = null;
     private final List<BluetoothGattCharacteristic> allCharacteristics = new ArrayList<>();
 
     private String connectedDeviceAddress = null;
@@ -273,6 +274,10 @@ public class MainActivity extends Activity {
         btnDumpGatt.setOnClickListener(v -> dumpAllGattServices());
         container.addView(btnDumpGatt);
 
+        btnQuickProbe = createStyledButton("⚡ Быстрый тест чтения 0x03 (0x0000..0x000F)", "#0284C7");
+        btnQuickProbe.setOnClickListener(v -> runQuickModbusProbe());
+        container.addView(btnQuickProbe);
+
         btnReadRegs = createStyledButton("📥 Прочитать регистры (Modbus 0x03 + авто-CRC16)", "#0369A1");
         btnReadRegs.setOnClickListener(v -> showReadRegistersDialog());
         container.addView(btnReadRegs);
@@ -362,6 +367,7 @@ public class MainActivity extends Activity {
         mainHandler.post(() -> {
             boolean readyForCmd = isConnected && bluetoothGatt != null;
             if (btnDumpGatt != null) btnDumpGatt.setEnabled(readyForCmd);
+            if (btnQuickProbe != null) btnQuickProbe.setEnabled(readyForCmd);
             if (btnReadRegs != null) btnReadRegs.setEnabled(readyForCmd);
             if (btnWriteReg != null) btnWriteReg.setEnabled(readyForCmd);
             if (btnRawHex != null) btnRawHex.setEnabled(readyForCmd);
@@ -732,6 +738,7 @@ public class MainActivity extends Activity {
         notificationsEnabled = false;
         writeCharacteristic = null;
         notifyCharacteristic = null;
+        extraNotifyCharacteristic = null;
         allCharacteristics.clear();
 
         closeGattQuietly();
@@ -849,6 +856,7 @@ public class MainActivity extends Activity {
             allCharacteristics.clear();
             writeCharacteristic = null;
             notifyCharacteristic = null;
+            extraNotifyCharacteristic = null;
 
             List<BluetoothGattService> services = gatt.getServices();
             appendLog("📋 Найдено сервисов: " + services.size());
@@ -859,25 +867,31 @@ public class MainActivity extends Activity {
 
                 for (BluetoothGattCharacteristic ch : service.getCharacteristics()) {
                     allCharacteristics.add(ch);
-                    String cUuid = ch.getUuid().toString();
+                    String cUuid = ch.getUuid().toString().toLowerCase(Locale.ROOT);
                     int props = ch.getProperties();
-                    appendLog("     🔸 Char: " + cUuid + " | props=0x" + Integer.toHexString(props)
+                    appendLog("     🔸 Char: " + ch.getUuid() + " | props=0x" + Integer.toHexString(props)
                             + " [" + propsToString(props) + "]");
 
-                    if (cUuid.toLowerCase(Locale.ROOT).contains("ff02")
+                    if (cUuid.contains("ff02")
                             || ((props & (BluetoothGattCharacteristic.PROPERTY_WRITE
                             | BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE)) != 0 && writeCharacteristic == null)) {
-                        if (cUuid.toLowerCase(Locale.ROOT).contains("ff02") || writeCharacteristic == null) {
+                        if (cUuid.contains("ff02") || writeCharacteristic == null) {
                             writeCharacteristic = ch;
                         }
                     }
 
-                    if (cUuid.toLowerCase(Locale.ROOT).contains("ff01")
+                    if (cUuid.contains("ff01")
                             || ((props & (BluetoothGattCharacteristic.PROPERTY_NOTIFY
                             | BluetoothGattCharacteristic.PROPERTY_INDICATE)) != 0 && notifyCharacteristic == null)) {
-                        if (cUuid.toLowerCase(Locale.ROOT).contains("ff01") || notifyCharacteristic == null) {
+                        if (cUuid.contains("ff01") || notifyCharacteristic == null) {
                             notifyCharacteristic = ch;
                         }
+                    }
+
+                    if (cUuid.contains("ff04")
+                            && ((props & (BluetoothGattCharacteristic.PROPERTY_NOTIFY
+                            | BluetoothGattCharacteristic.PROPERTY_INDICATE)) != 0)) {
+                        extraNotifyCharacteristic = ch;
                     }
 
                     for (BluetoothGattDescriptor desc : ch.getDescriptors()) {
@@ -890,6 +904,10 @@ public class MainActivity extends Activity {
                 enableCharacteristicNotifications(notifyCharacteristic);
             } else {
                 appendLog("⚠️ Характеристика уведомлений (ff01 / NOTIFY) не найдена.");
+            }
+
+            if (extraNotifyCharacteristic != null) {
+                enableCharacteristicNotifications(extraNotifyCharacteristic);
             }
 
             if (writeCharacteristic == null) {
@@ -914,7 +932,7 @@ public class MainActivity extends Activity {
                 enqueueDescriptorWrite(cccd, enableValue, "Enable CCCD on " + shortUuid(ch.getUuid()));
             } else {
                 notificationsEnabled = true;
-                appendLog("ℹ️ Дескриптор 0x2902 отсутствует, считаем уведомления доступными напрямую.");
+                appendLog("ℹ️ Дескриптор 0x2902 отсутствует на " + shortUuid(ch.getUuid()));
             }
         }
 
@@ -970,6 +988,16 @@ public class MainActivity extends Activity {
             }
         }
         enqueueReadRssi("Dump RSSI");
+    }
+
+    private void runQuickModbusProbe() {
+        if (bluetoothGatt == null || writeCharacteristic == null) {
+            appendLog("⚠️ Нет активной характеристики записи (ff02).");
+            return;
+        }
+        appendLog("⚡ Быстрый тест чтения регистров 0x03 (0x0000..0x000F, slave=1)...");
+        sendFrameToWriteChar(buildModbusRead03(1, 0x0000, 16), false, "Probe03@0x0000..0x000F");
+        enqueueReadRssi("Probe RSSI");
     }
 
     // ================== ОЧЕРЕДЬ ОПЕРАЦИЙ BLE ==================
