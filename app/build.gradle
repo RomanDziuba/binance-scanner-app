@@ -9,7 +9,7 @@ android {
         applicationId "com.inercial.version1"
         minSdk 26
         targetSdk 34
-        versionCode 242
+        versionCode 243
         versionName "1"
         multiDexEnabled true
     }
@@ -19,7 +19,7 @@ android {
     }
     applicationVariants.all { variant ->
         variant.outputs.all { output ->
-            outputFileName = "блюэтти_v1-" + variant.name + ".apk"
+            outputFileName = "gps_v1-" + variant.name + ".apk"
         }
     }
 }
