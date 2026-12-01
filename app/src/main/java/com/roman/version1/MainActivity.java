@@ -93,6 +93,7 @@ public class MainActivity extends Activity {
     private boolean notificationsEnabled = false;
     private boolean heartbeatEnabled = false;
     private volatile boolean isScannerRunning = false;
+    private volatile boolean serviceDiscoveryTriggered = false;
     private int currentMtu = 23;
     private int lastRssi = 0;
     private int rxCount = 0;
@@ -727,6 +728,7 @@ public class MainActivity extends Activity {
         stopRangeScan();
         bleQueue.clear();
         isBleOpInFlight = false;
+        serviceDiscoveryTriggered = false;
         notificationsEnabled = false;
         writeCharacteristic = null;
         notifyCharacteristic = null;
@@ -764,6 +766,26 @@ public class MainActivity extends Activity {
         isConnected = false;
     }
 
+    private void triggerServiceDiscovery(BluetoothGatt gatt, int attempt) {
+        if (!isConnected || bluetoothGatt == null || gatt != bluetoothGatt) return;
+        if (!gatt.getServices().isEmpty()) return;
+        if (!hasConnectPermission()) return;
+
+        serviceDiscoveryTriggered = true;
+        boolean started = false;
+        try {
+            started = gatt.discoverServices();
+        } catch (Exception e) {
+            appendLog("❌ Исключение discoverServices (попытка " + attempt + "): " + e.getMessage());
+        }
+        appendLog("🔎 discoverServices() [попытка " + attempt + "] -> " + started);
+
+        if (!started && attempt < 4) {
+            final int nextAttempt = attempt + 1;
+            mainHandler.postDelayed(() -> triggerServiceDiscovery(gatt, nextAttempt), 500L * nextAttempt);
+        }
+    }
+
     // ================== ПОЛНЫЙ GATT CALLBACK ==================
     private final BluetoothGattCallback gattCallback = new BluetoothGattCallback() {
         @Override
@@ -773,17 +795,25 @@ public class MainActivity extends Activity {
 
             if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
                 isConnected = true;
+                serviceDiscoveryTriggered = false;
                 updateUiState();
-                if (hasConnectPermission()) {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                        appendLog("📏 Запрос MTU=" + REQUESTED_MTU + "...");
-                        gatt.requestMtu(REQUESTED_MTU);
-                    }
-                    appendLog("🔎 Запуск discoverServices()...");
-                    gatt.discoverServices();
+                if (!hasConnectPermission()) return;
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                    appendLog("📏 Запрос MTU=" + REQUESTED_MTU + "...");
+                    boolean mtuReq = gatt.requestMtu(REQUESTED_MTU);
+                    appendLog("📏 requestMtu -> " + mtuReq);
+                    mainHandler.postDelayed(() -> {
+                        if (!serviceDiscoveryTriggered && gatt.getServices().isEmpty()) {
+                            triggerServiceDiscovery(gatt, 1);
+                        }
+                    }, 700);
+                } else {
+                    mainHandler.postDelayed(() -> triggerServiceDiscovery(gatt, 1), 300);
                 }
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 isConnected = false;
+                serviceDiscoveryTriggered = false;
                 notificationsEnabled = false;
                 isBleOpInFlight = false;
                 bleQueue.clear();
@@ -799,6 +829,9 @@ public class MainActivity extends Activity {
             currentMtu = mtu;
             appendLog("📏 onMtuChanged: mtu=" + mtu + ", status=" + status + " (" + gattStatusName(status) + ")");
             updateUiState();
+            if (isConnected && hasConnectPermission() && gatt.getServices().isEmpty()) {
+                mainHandler.postDelayed(() -> triggerServiceDiscovery(gatt, 1), 200);
+            }
         }
 
         @Override
