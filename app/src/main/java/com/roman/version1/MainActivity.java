@@ -32,6 +32,8 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.text.Editable;
+import android.text.TextWatcher;
 import android.view.Gravity;
 import android.widget.Button;
 import android.widget.CheckBox;
@@ -69,22 +71,33 @@ public class MainActivity extends Activity {
     private static final int REQUEST_PERMS_CODE = 101;
     private static final int SCAN_DURATION_MS = 8000;
     private static final int REQUESTED_MTU = 247;
-    private static final int QUEUE_DELAY_MS = 140;
-    private static final int DEFAULT_HEARTBEAT_MS = 2500;
-    private static final int MAX_CONSOLE_CHARS = 90000;
+    private static final int QUEUE_DELAY_MS = 130;
+    private static final int DEFAULT_HEARTBEAT_MS = 3000;
+    private static final int MAX_CONSOLE_CHARS = 110000;
 
     private static final UUID CLIENT_CHARACTERISTIC_CONFIG =
             UUID.fromString("00002902-0000-1000-8000-00805f9b34fb");
 
+    // Окна адресов для поиска телеметрии и параметров станции
+    private static final int[][] TELEMETRY_WINDOWS = new int[][]{
+            {0x000A, 0x0060},
+            {0x0080, 0x0100},
+            {0x0B00, 0x0B60},
+            {0x0C00, 0x0C60},
+            {0x0D00, 0x0D60},
+            {0x2200, 0x2260}
+    };
+
     // ================== UI КОМПОНЕНТЫ ==================
     private TextView statusTextView;
-    private TextView decodedSummaryView;
+    private TextView telemetryCardView;
     private TableLayout telemetryTable;
     private TableLayout registersTable;
     private EditText logConsole;
-    private Button btnPermissions, btnScan, btnConnect, btnDumpGatt, btnQuickProbe,
-            btnReadRegs, btnBatteryCalib, btnWriteReg, btnRawHex, btnScanRange,
-            btnHeartbeatToggle, btnViewDumpFile, btnSaveDump, btnCopyLog, btnClearLog;
+    private Button btnPermissions, btnScan, btnConnect, btnFindTelemetry,
+            btnDumpGatt, btnReadRegs, btnBatteryCalib, btnWriteReg, btnRawHex,
+            btnScanRange, btnHeartbeatToggle, btnAllStationLogs, btnViewDumpFile,
+            btnSaveDump, btnCopyLog, btnClearLog;
 
     // ================== BLE СОСТОЯНИЕ ==================
     private BluetoothAdapter bluetoothAdapter;
@@ -104,17 +117,21 @@ public class MainActivity extends Activity {
     private boolean notificationsEnabled = false;
     private boolean heartbeatEnabled = false;
     private volatile boolean isScannerRunning = false;
+    private volatile boolean isTelemetrySearchRunning = false;
     private volatile boolean serviceDiscoveryTriggered = false;
     private int currentMtu = 23;
     private int lastRssi = 0;
     private int rxCount = 0;
     private int txCount = 0;
 
-    // Последний отправленный адрес чтения 0x03 для привязки ответа RX
-    private volatile Integer lastRequestedReadAddr = null;
-    private volatile int lastRequestedReadCount = 0;
+    // Строго привязанный к актуальной отправке адрес чтения 0x03
+    private volatile Integer activeReadAddr = null;
+    private volatile int activeReadCount = 0;
 
-    // Карта считанных регистров: ключ "0x000A" -> значение u16
+    // Полная история логов сессии (чтобы кнопка "Все логи станции" показывала весь лог)
+    private final StringBuilder fullSessionLogs = new StringBuilder();
+
+    // Карта считанных регистров: адрес -> значение u16
     private final Map<Integer, Integer> registerValues = new LinkedHashMap<>();
     private final Map<Integer, String> registerTimestamps = new LinkedHashMap<>();
 
@@ -243,11 +260,9 @@ public class MainActivity extends Activity {
         rootLayout.addView(mainScroll);
         setContentView(rootLayout);
 
-        updateTelemetryTable();
-        updateRegistersTable();
         updateUiState();
 
-        appendLog("🚀 Bluetti Deep GATT & Register Explorer запущен.");
+        appendLog("🚀 Bluetti Deep GATT & Telemetry Explorer запущен.");
         if (currentDumpFile != null) {
             appendLog("💾 Файл дампа: " + currentDumpFile.getAbsolutePath());
         }
@@ -266,7 +281,7 @@ public class MainActivity extends Activity {
     // ================== ИНТЕРФЕЙС ==================
     private void initInterface(LinearLayout container) {
         TextView title = new TextView(this);
-        title.setText("⚡ Bluetti Deep GATT & Station Monitor");
+        title.setText("⚡ Bluetti Station Monitor & Register Lab");
         title.setTextColor(Color.parseColor("#38BDF8"));
         title.setTextSize(15f);
         title.setTypeface(Typeface.DEFAULT_BOLD);
@@ -282,19 +297,27 @@ public class MainActivity extends Activity {
         statusTextView.setPadding(0, 0, 0, 6);
         container.addView(statusTextView);
 
-        decodedSummaryView = new TextView(this);
-        decodedSummaryView.setText("Сводка: подключите станцию и выполните чтение/скан регистров.");
-        decodedSummaryView.setTextColor(Color.parseColor("#E2E8F0"));
-        decodedSummaryView.setTextSize(10.5f);
-        decodedSummaryView.setBackgroundColor(Color.parseColor("#0F172A"));
-        decodedSummaryView.setPadding(10, 8, 10, 8);
-        container.addView(decodedSummaryView);
+        telemetryCardView = new TextView(this);
+        telemetryCardView.setText("📡 Понятная телеметрия: подключите станцию и нажмите «Найти все телеметрические данные».");
+        telemetryCardView.setTextColor(Color.parseColor("#F8FAFC"));
+        telemetryCardView.setTextSize(11f);
+        telemetryCardView.setBackgroundColor(Color.parseColor("#0F172A"));
+        telemetryCardView.setPadding(12, 10, 12, 10);
+        container.addView(telemetryCardView);
+
+        btnFindTelemetry = createStyledButton("📡 Найти все телеметрические данные станции", "#0284C7");
+        btnFindTelemetry.setOnClickListener(v -> startTelemetryDiscoveryScan());
+        container.addView(btnFindTelemetry);
+
+        btnAllStationLogs = createStyledButton("📜 Все логи станции (полный просмотр и поиск)", "#2563EB");
+        btnAllStationLogs.setOnClickListener(v -> showAllStationLogsDialog());
+        container.addView(btnAllStationLogs);
 
         btnPermissions = createStyledButton("🔐 Проверить / Выдать разрешения BLE", "#9333EA");
         btnPermissions.setOnClickListener(v -> requestAllRequiredPermissions(true));
         container.addView(btnPermissions);
 
-        btnScan = createStyledButton("🔍 1. Сканировать BLE-эфир", "#2563EB");
+        btnScan = createStyledButton("🔍 1. Сканировать BLE-эфир", "#1D4ED8");
         btnScan.setOnClickListener(v -> startBleScan());
         container.addView(btnScan);
 
@@ -305,10 +328,6 @@ public class MainActivity extends Activity {
         btnDumpGatt = createStyledButton("🧬 Дамп GATT и системных строк станции", "#4F46E5");
         btnDumpGatt.setOnClickListener(v -> dumpAllGattServices());
         container.addView(btnDumpGatt);
-
-        btnQuickProbe = createStyledButton("⚡ Быстрый тест чтения 0x03 (по 1 рег. 0x0000..0x0020)", "#0284C7");
-        btnQuickProbe.setOnClickListener(v -> runQuickModbusProbe());
-        container.addView(btnQuickProbe);
 
         btnReadRegs = createStyledButton("📥 Прочитать регистры (Modbus 0x03)", "#0369A1");
         btnReadRegs.setOnClickListener(v -> showReadRegistersDialog());
@@ -347,7 +366,7 @@ public class MainActivity extends Activity {
         container.addView(btnHeartbeatToggle);
 
         TextView teleLabel = new TextView(this);
-        teleLabel.setText("📊 Состояние связи и телеметрия:");
+        teleLabel.setText("📊 Состояние связи и параметры станции:");
         teleLabel.setTextColor(Color.parseColor("#94A3B8"));
         teleLabel.setTextSize(11f);
         teleLabel.setPadding(0, 8, 0, 4);
@@ -358,7 +377,7 @@ public class MainActivity extends Activity {
         container.addView(telemetryTable);
 
         TextView regLabel = new TextView(this);
-        regLabel.setText("🗂 Считанные регистры станции (включая ненулевые и ASCII):");
+        regLabel.setText("🗂 Найденные регистры (понятный разбор значений):");
         regLabel.setTextColor(Color.parseColor("#94A3B8"));
         regLabel.setTextSize(11f);
         regLabel.setPadding(0, 8, 0, 4);
@@ -369,7 +388,7 @@ public class MainActivity extends Activity {
         container.addView(registersTable);
 
         TextView logLabel = new TextView(this);
-        logLabel.setText("📋 Логи станции и протокола (TX / RX / GATT):");
+        logLabel.setText("📋 Живой поток логов станции (TX / RX / GATT):");
         logLabel.setTextColor(Color.parseColor("#94A3B8"));
         logLabel.setTextSize(11f);
         logLabel.setPadding(0, 8, 0, 4);
@@ -382,20 +401,20 @@ public class MainActivity extends Activity {
         logConsole.setBackgroundColor(Color.parseColor("#090D16"));
         logConsole.setPadding(10, 10, 10, 10);
         logConsole.setGravity(Gravity.TOP);
-        logConsole.setMinLines(10);
-        logConsole.setMaxLines(16);
+        logConsole.setMinLines(9);
+        logConsole.setMaxLines(14);
         logConsole.setKeyListener(null);
         container.addView(logConsole);
 
-        btnViewDumpFile = createStyledButton("📄 Прочитать полный файл дампа с диска", "#0F766E");
+        btnViewDumpFile = createStyledButton("📄 Прочитать файл дампа с диска", "#0F766E");
         btnViewDumpFile.setOnClickListener(v -> showDumpFileViewerDialog());
         container.addView(btnViewDumpFile);
 
-        btnSaveDump = createStyledButton("💾 Обновить файл дампа в Download", "#1D4ED8");
+        btnSaveDump = createStyledButton("💾 Сохранить дамп в Download", "#1D4ED8");
         btnSaveDump.setOnClickListener(v -> saveFullLogToDownloads());
         container.addView(btnSaveDump);
 
-        btnCopyLog = createStyledButton("📋 Скопировать лог в буфер", "#334155");
+        btnCopyLog = createStyledButton("📋 Скопировать весь лог в буфер", "#334155");
         btnCopyLog.setOnClickListener(v -> copyLogToClipboard());
         container.addView(btnCopyLog);
 
@@ -424,8 +443,8 @@ public class MainActivity extends Activity {
     private void updateUiState() {
         mainHandler.post(() -> {
             boolean readyForCmd = isConnected && bluetoothGatt != null;
+            if (btnFindTelemetry != null) btnFindTelemetry.setEnabled(readyForCmd && !isTelemetrySearchRunning);
             if (btnDumpGatt != null) btnDumpGatt.setEnabled(readyForCmd);
-            if (btnQuickProbe != null) btnQuickProbe.setEnabled(readyForCmd);
             if (btnReadRegs != null) btnReadRegs.setEnabled(readyForCmd);
             if (btnBatteryCalib != null) btnBatteryCalib.setEnabled(readyForCmd);
             if (btnWriteReg != null) btnWriteReg.setEnabled(readyForCmd);
@@ -447,40 +466,55 @@ public class MainActivity extends Activity {
 
             if (!isConnected) {
                 statusTextView.setText("Статус: 🔌 Не подключено");
+            } else if (isTelemetrySearchRunning) {
+                statusTextView.setText("Статус: 📡 Поиск телеметрии станции...");
             } else if (isScannerRunning) {
                 statusTextView.setText("Статус: 🔎 Идёт сканирование регистров...");
             } else {
                 statusTextView.setText("Статус: 🟢 Подключено (" + connectedDeviceAddress + ") | MTU=" + currentMtu);
             }
-            updateSummaryText();
+            updateTelemetryCard();
             updateTelemetryTable();
             updateRegistersTable();
         });
     }
 
-    private void updateSummaryText() {
-        if (decodedSummaryView == null) return;
-        StringBuilder modelTag = new StringBuilder();
+    private void updateTelemetryCard() {
+        if (telemetryCardView == null) return;
+        StringBuilder modelAscii = new StringBuilder();
         Integer r0a = registerValues.get(0x000A);
         Integer r0b = registerValues.get(0x000B);
         if (r0a != null) {
-            modelTag.append((char) ((r0a >> 8) & 0xFF)).append((char) (r0a & 0xFF));
+            modelAscii.append((char) ((r0a >> 8) & 0xFF)).append((char) (r0a & 0xFF));
         }
         if (r0b != null) {
-            modelTag.append((char) ((r0b >> 8) & 0xFF)).append((char) (r0b & 0xFF));
+            modelAscii.append((char) ((r0b >> 8) & 0xFF)).append((char) (r0b & 0xFF));
+        }
+        String modelStr = modelAscii.toString().trim();
+        if (modelStr.isEmpty()) modelStr = connectedDeviceName;
+
+        int nonZero = 0;
+        List<String> activeHighlights = new ArrayList<>();
+        for (Map.Entry<Integer, Integer> e : registerValues.entrySet()) {
+            int addr = e.getKey();
+            int val = e.getValue() & 0xFFFF;
+            if (val != 0) {
+                nonZero++;
+                if (addr != 0x000A && addr != 0x000B && activeHighlights.size() < 8) {
+                    activeHighlights.add(String.format(Locale.US, "0x%04X=%d (0x%04X)", addr, val, val));
+                }
+            }
         }
 
-        String modelStr = modelTag.length() > 0 ? modelTag.toString().trim() : connectedDeviceName;
-        int nonZeroCount = 0;
-        for (int val : registerValues.values()) {
-            if (val != 0) nonZeroCount++;
-        }
+        String highlightsText = activeHighlights.isEmpty()
+                ? "Ненулевые регистры пока не найдены"
+                : String.join(" | ", activeHighlights);
 
-        decodedSummaryView.setText(
-                "Станция: " + modelStr
-                        + " | Считано рег.: " + registerValues.size() + " (ненулевых: " + nonZeroCount + ")"
-                        + " | Посл. ошибка: " + lastModbusError
-                        + "\nGATT Info: " + deviceInfoSummary
+        telemetryCardView.setText(
+                "🔋 Станция: " + modelStr + " [" + (connectedDeviceAddress != null ? connectedDeviceAddress : "-") + "]\n"
+                        + "📊 Считано адресов: " + registerValues.size() + " | Ненулевых: " + nonZero
+                        + " | Последний ответ: " + lastModbusError + "\n"
+                        + "📌 Активные значения: " + highlightsText
         );
     }
 
@@ -493,9 +527,10 @@ public class MainActivity extends Activity {
                 (connectedDeviceAddress != null ? connectedDeviceAddress : "-") + " / " + lastRssi + " dBm", false);
         addTelemetryRow("MTU / Notify",
                 currentMtu + "B / " + (notificationsEnabled ? "Включены ✅" : "Выключены ❌"), false);
+        addTelemetryRow("GATT Info", deviceInfoSummary, false);
         addTelemetryRow("TX / RX пакетов", txCount + " / " + rxCount, false);
-        addTelemetryRow("Очередь / Сканер",
-                bleQueue.size() + " / " + (isScannerRunning ? "Активен 🔎" : "Пауза"), false);
+        addTelemetryRow("Очередь / Режим",
+                bleQueue.size() + " / " + (isTelemetrySearchRunning ? "Поиск телеметрии" : (isScannerRunning ? "Скан" : "Готов")), false);
         addTelemetryRow("Статус Modbus", lastModbusError, false);
     }
 
@@ -530,41 +565,56 @@ public class MainActivity extends Activity {
         if (registersTable == null) return;
         registersTable.removeAllViews();
 
-        addRegisterRow("Адрес", "HEX / DEC", "ASCII / Примечание", true);
+        addRegisterRow("Адрес", "Значение", "Расшифровка", true);
 
         int shown = 0;
         for (Map.Entry<Integer, Integer> entry : registerValues.entrySet()) {
             int addr = entry.getKey();
             int val = entry.getValue() & 0xFFFF;
-            if (val == 0 && registerValues.size() > 25) continue;
+            if (val == 0 && registerValues.size() > 20) continue;
 
             String addrStr = String.format(Locale.US, "0x%04X (%d)", addr, addr);
             short signedVal = (short) val;
-            String valStr = String.format(Locale.US, "0x%04X / %d (i16:%d)", val, val, signedVal);
+            String valStr = String.format(Locale.US, "%d (0x%04X)", val, val);
 
             char hi = (char) ((val >> 8) & 0xFF);
             char lo = (char) (val & 0xFF);
             String ascii = (hi >= 32 && hi <= 126 ? String.valueOf(hi) : ".")
                     + (lo >= 32 && lo <= 126 ? String.valueOf(lo) : ".");
 
-            String hint = describeRegisterHint(addr, val);
-            String note = ascii + (hint.isEmpty() ? "" : " • " + hint);
-
-            addRegisterRow(addrStr, valStr, note, false);
+            String meaning = describeRegisterMeaning(addr, val, signedVal, ascii);
+            addRegisterRow(addrStr, valStr, meaning, false);
             shown++;
-            if (shown >= 40) break;
+            if (shown >= 50) break;
         }
 
         if (shown == 0) {
-            addRegisterRow("-", "-", "Нет данных (нажмите Быстрый тест или Сканер)", false);
+            addRegisterRow("-", "-", "Нет данных. Нажмите «Найти все телеметрические данные»", false);
         }
     }
 
-    private String describeRegisterHint(int addr, int val) {
-        if (addr == 0x000A || addr == 0x000B) return "ID модели";
-        if (addr == 0x0018 || addr == 0x001A) return "Флаг/статус (" + val + ")";
-        if (val == 1) return "Вкл / Флаг 1";
-        return "";
+    private String describeRegisterMeaning(int addr, int val, short signedVal, String ascii) {
+        if (addr == 0x000A || addr == 0x000B) {
+            return "Модель ASCII: '" + ascii + "'";
+        }
+        if (val == 0) {
+            return "0 (неактивно / нулевое значение)";
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("ASCII:'").append(ascii).append("'");
+        if (signedVal < 0) {
+            sb.append(", i16=").append(signedVal);
+        }
+        if (val == 1) {
+            sb.append(", флаг=1 (ВКЛ/да)");
+        } else if (val >= 10 && val <= 100) {
+            sb.append(", возможно % / уставка / код=").append(val);
+        } else if (val > 100 && val < 6000) {
+            sb.append(", величина=").append(val)
+                    .append(" (/10=").append(String.format(Locale.US, "%.1f", val / 10.0))
+                    .append(", /100=").append(String.format(Locale.US, "%.2f", val / 100.0)).append(")");
+        }
+        return sb.toString();
     }
 
     private void addRegisterRow(String col1, String col2, String col3, boolean isHeader) {
@@ -599,6 +649,81 @@ public class MainActivity extends Activity {
         row.addView(tv2);
         row.addView(tv3);
         registersTable.addView(row);
+    }
+
+    // ================== ПОИСК ВСЕХ ТЕЛЕМЕТРИЧЕСКИХ ОКОН ==================
+    private void startTelemetryDiscoveryScan() {
+        if (!isConnected || bluetoothGatt == null || writeCharacteristic == null) {
+            appendLog("⚠️ Сначала подключитесь к станции.");
+            return;
+        }
+        if (isTelemetrySearchRunning) return;
+
+        isTelemetrySearchRunning = true;
+        updateUiState();
+        appendLog("📡 Запуск поиска всех телеметрических данных по окнам регистров...");
+
+        List<Integer> addressesToCheck = new ArrayList<>();
+        for (int[] win : TELEMETRY_WINDOWS) {
+            int start = win[0];
+            int end = win[1];
+            for (int addr = start; addr <= end; addr++) {
+                addressesToCheck.add(addr);
+            }
+        }
+
+        enqueueAddressListScan(addressesToCheck, 0, true);
+    }
+
+    private void enqueueAddressListScan(final List<Integer> addrs, final int idx, final boolean isTelemetryMode) {
+        if (!isConnected || bluetoothGatt == null) {
+            finishScanFlags(isTelemetryMode, "Соединение прервано");
+            return;
+        }
+        if (isTelemetryMode && !isTelemetrySearchRunning) {
+            finishScanFlags(true, "Поиск телеметрии остановлен");
+            return;
+        }
+        if (!isTelemetryMode && !isScannerRunning) {
+            finishScanFlags(false, "Сканирование остановлено");
+            return;
+        }
+
+        if (idx >= addrs.size()) {
+            waitForQueueThenFinish(isTelemetryMode);
+            return;
+        }
+
+        if (bleQueue.size() < 3) {
+            int addr = addrs.get(idx);
+            byte[] pkt = buildModbusRead03(1, addr, 1);
+            sendFrameToWriteChar(pkt, true,
+                    (isTelemetryMode ? "Telem03@0x" : "Scan03@0x") + Integer.toHexString(addr),
+                    addr, 1);
+            queueHandler.postDelayed(() -> enqueueAddressListScan(addrs, idx + 1, isTelemetryMode), 160);
+        } else {
+            queueHandler.postDelayed(() -> enqueueAddressListScan(addrs, idx, isTelemetryMode), 120);
+        }
+    }
+
+    private void waitForQueueThenFinish(final boolean isTelemetryMode) {
+        if (!bleQueue.isEmpty() || isBleOpInFlight) {
+            queueHandler.postDelayed(() -> waitForQueueThenFinish(isTelemetryMode), 180);
+            return;
+        }
+        finishScanFlags(isTelemetryMode, isTelemetryMode
+                ? "✅ Поиск телеметрических данных завершён. Таблица обновлена."
+                : "✅ Сканирование диапазона полностью завершено.");
+    }
+
+    private void finishScanFlags(boolean isTelemetryMode, String msg) {
+        if (isTelemetryMode) {
+            isTelemetrySearchRunning = false;
+        } else {
+            isScannerRunning = false;
+        }
+        appendLog(msg);
+        updateUiState();
     }
 
     // ================== ПОЛНЫЙ ЗАПРОС РАЗРЕШЕНИЙ ==================
@@ -708,7 +833,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    // ================== ФАЙЛ ЛОГА И ПРОСМОТР ДАМПА ==================
+    // ================== ФАЙЛ ЛОГА И ПРОСМОТР ВСЕХ ЛОГОВ ==================
     private void initDumpFile() {
         try {
             File downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
@@ -737,6 +862,10 @@ public class MainActivity extends Activity {
         String formatted = "[" + timeStr + "] " + message;
         appendToDumpFile(formatted);
 
+        synchronized (fullSessionLogs) {
+            fullSessionLogs.append(formatted).append("\n");
+        }
+
         mainHandler.post(() -> {
             if (logConsole != null) {
                 logConsole.append(formatted + "\n");
@@ -754,6 +883,78 @@ public class MainActivity extends Activity {
         });
     }
 
+    private void showAllStationLogsDialog() {
+        final String allText;
+        synchronized (fullSessionLogs) {
+            allText = fullSessionLogs.toString();
+        }
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(16, 12, 16, 12);
+
+        final EditText searchBox = new EditText(this);
+        searchBox.setHint("Фильтр по тексту (напр. RX, TX, 0x0010, Err, GATT)...");
+        searchBox.setTextSize(11f);
+        searchBox.setPadding(12, 10, 12, 10);
+        box.addView(searchBox);
+
+        ScrollView sv = new ScrollView(this);
+        final TextView tv = new TextView(this);
+        tv.setText(allText.isEmpty() ? "Логов пока нет." : allText);
+        tv.setTextSize(9.5f);
+        tv.setTypeface(Typeface.MONOSPACE);
+        tv.setTextColor(Color.parseColor("#E2E8F0"));
+        tv.setBackgroundColor(Color.parseColor("#090D16"));
+        tv.setPadding(12, 12, 12, 12);
+        sv.addView(tv);
+
+        LinearLayout.LayoutParams svParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 750
+        );
+        sv.setLayoutParams(svParams);
+        box.addView(sv);
+
+        searchBox.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+                String q = s.toString().trim().toLowerCase(Locale.ROOT);
+                if (q.isEmpty()) {
+                    tv.setText(allText);
+                    return;
+                }
+                StringBuilder filtered = new StringBuilder();
+                for (String line : allText.split("\n")) {
+                    if (line.toLowerCase(Locale.ROOT).contains(q)) {
+                        filtered.append(line).append("\n");
+                    }
+                }
+                tv.setText(filtered.length() > 0 ? filtered.toString() : "Совпадений не найдено.");
+            }
+
+            @Override
+            public void afterTextChanged(Editable s) {
+            }
+        });
+
+        new AlertDialog.Builder(this)
+                .setTitle("📜 Все логи станции (" + allText.split("\n").length + " строк)")
+                .setView(box)
+                .setPositiveButton("Скопировать всё", (d, w) -> {
+                    ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                    if (clipboard != null) {
+                        clipboard.setPrimaryClip(ClipData.newPlainText("BluettiAllLogs", allText));
+                        Toast.makeText(this, "Все логи скопированы в буфер", Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton("Закрыть", null)
+                .show();
+    }
+
     private void showDumpFileViewerDialog() {
         if (currentDumpFile == null || !currentDumpFile.exists()) {
             Toast.makeText(this, "Файл дампа ещё не создан", Toast.LENGTH_SHORT).show();
@@ -767,8 +968,8 @@ public class MainActivity extends Activity {
             while ((line = br.readLine()) != null) {
                 sb.append(line).append("\n");
                 count++;
-                if (count > 500) {
-                    sb.append("\n... (показаны первые 500 строк; полный файл в Download)\n");
+                if (count > 600) {
+                    sb.append("\n... (показаны первые 600 строк; полный файл в Download)\n");
                     break;
                 }
             }
@@ -797,7 +998,10 @@ public class MainActivity extends Activity {
     private void saveFullLogToDownloads() {
         try {
             if (currentDumpFile == null) initDumpFile();
-            String text = logConsole != null ? logConsole.getText().toString() : "";
+            String text;
+            synchronized (fullSessionLogs) {
+                text = fullSessionLogs.toString();
+            }
             try (OutputStreamWriter writer = new OutputStreamWriter(
                     new FileOutputStream(currentDumpFile, false), StandardCharsets.UTF_8)) {
                 writer.write(text);
@@ -811,8 +1015,10 @@ public class MainActivity extends Activity {
 
     private void copyLogToClipboard() {
         try {
-            if (logConsole == null) return;
-            String text = logConsole.getText().toString();
+            String text;
+            synchronized (fullSessionLogs) {
+                text = fullSessionLogs.toString();
+            }
             if (text.isEmpty()) {
                 Toast.makeText(this, "Лог пуст", Toast.LENGTH_SHORT).show();
                 return;
@@ -820,7 +1026,7 @@ public class MainActivity extends Activity {
             ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
             if (clipboard != null) {
                 clipboard.setPrimaryClip(ClipData.newPlainText("BluettiFullLogs", text));
-                Toast.makeText(this, "Лог скопирован в буфер!", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, "Весь лог скопирован в буфер!", Toast.LENGTH_SHORT).show();
             }
         } catch (Exception e) {
             Toast.makeText(this, "Ошибка копирования: " + e.getMessage(), Toast.LENGTH_SHORT).show();
@@ -829,15 +1035,19 @@ public class MainActivity extends Activity {
 
     private void clearLogAndRotateFile() {
         stopRangeScan();
+        isTelemetrySearchRunning = false;
         registerValues.clear();
         registerTimestamps.clear();
         lastModbusError = "Нет";
+        synchronized (fullSessionLogs) {
+            fullSessionLogs.setLength(0);
+        }
         initDumpFile();
         if (logConsole != null) {
             logConsole.setText("");
         }
         updateUiState();
-        appendLog("🧹 Консоль и таблица регистров очищены, создан файл: " +
+        appendLog("🧹 Логи и регистры очищены, создан новый файл: " +
                 (currentDumpFile != null ? currentDumpFile.getName() : "нет"));
     }
 
@@ -910,7 +1120,7 @@ public class MainActivity extends Activity {
 
     private void showDeviceSelectionDialog() {
         if (scannedDevices.isEmpty()) {
-            Toast.makeText(this, "Список пуст. Сначала нажмите «Сканировать эфир»", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Список пуст. Сначала нажмите «Сканировать BLE-эфир»", Toast.LENGTH_SHORT).show();
             return;
         }
         String[] items = scannedDeviceNames.toArray(new String[0]);
@@ -934,8 +1144,10 @@ public class MainActivity extends Activity {
     private void connectToDevice(BluetoothDevice device) {
         stopHeartbeat();
         stopRangeScan();
+        isTelemetrySearchRunning = false;
         bleQueue.clear();
         isBleOpInFlight = false;
+        activeReadAddr = null;
         serviceDiscoveryTriggered = false;
         notificationsEnabled = false;
         writeCharacteristic = null;
@@ -1027,6 +1239,8 @@ public class MainActivity extends Activity {
                 serviceDiscoveryTriggered = false;
                 notificationsEnabled = false;
                 isBleOpInFlight = false;
+                isTelemetrySearchRunning = false;
+                isScannerRunning = false;
                 bleQueue.clear();
                 stopHeartbeat();
                 stopRangeScan();
@@ -1166,7 +1380,7 @@ public class MainActivity extends Activity {
             if (status == BluetoothGatt.GATT_SUCCESS && val != null && val.length > 0) {
                 String ascii = extractPrintableAscii(val);
                 if (uuidStr.startsWith("00002a25")) {
-                    deviceInfoSummary = "SN=" + ascii + " | " + deviceInfoSummary.replace("Считывание...", "");
+                    deviceInfoSummary = "SN=" + ascii;
                 } else if (uuidStr.startsWith("00002a26")) {
                     deviceInfoSummary = deviceInfoSummary + " | FW=" + ascii;
                 } else if (uuidStr.startsWith("00002a28")) {
@@ -1189,7 +1403,7 @@ public class MainActivity extends Activity {
             appendLog("📥 RX [" + shortUuid(characteristic.getUuid()) + "] " + formatPayload(data)
                     + (decoded.isEmpty() ? "" : " -> " + decoded));
             mainHandler.post(() -> {
-                updateSummaryText();
+                updateTelemetryCard();
                 updateRegistersTable();
                 updateTelemetryTable();
             });
@@ -1201,7 +1415,6 @@ public class MainActivity extends Activity {
         int func = data[1] & 0xFF;
         String now = new SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(new Date());
 
-        // Ответ об ошибке Modbus (0x80 + func)
         if ((func & 0x80) != 0) {
             int excCode = data[2] & 0xFF;
             String desc = modbusExceptionName(excCode);
@@ -1209,13 +1422,12 @@ public class MainActivity extends Activity {
             return "Modbus исключение: " + lastModbusError;
         }
 
-        // Ответ на чтение регистров 0x03: [slave, 0x03, byteCount, hi0, lo0, ..., crcLo, crcHi]
         if (func == 0x03) {
             int byteCount = data[2] & 0xFF;
             if (data.length < 3 + byteCount + 2) return "";
             int regCount = byteCount / 2;
-            Integer baseAddr = lastRequestedReadAddr;
-            if (baseAddr == null) return "0x03 (" + regCount + " рег., адрес не привязан)";
+            Integer baseAddr = activeReadAddr;
+            if (baseAddr == null) return "0x03 (" + regCount + " рег., нет активного запроса)";
 
             lastModbusError = "OK (0x03)";
             StringBuilder sb = new StringBuilder();
@@ -1226,20 +1438,19 @@ public class MainActivity extends Activity {
                 registerTimestamps.put(regAddr, now);
                 if (rawU16 != 0 || regCount == 1) {
                     if (sb.length() > 0) sb.append(", ");
-                    sb.append(String.format(Locale.US, "0x%04X=0x%04X(%d)", regAddr, rawU16, rawU16));
+                    sb.append(String.format(Locale.US, "0x%04X=%d(0x%04X)", regAddr, rawU16, rawU16));
                 }
             }
             return sb.length() > 0 ? sb.toString() : "0x03 @" + String.format(Locale.US, "0x%04X", baseAddr) + " = 0";
         }
 
-        // Эхо записи 0x06: [slave, 0x06, regHi, regLo, valHi, valLo, crcLo, crcHi]
         if (func == 0x06 && data.length >= 8) {
             int regAddr = ((data[2] & 0xFF) << 8) | (data[3] & 0xFF);
             int valU16 = ((data[4] & 0xFF) << 8) | (data[5] & 0xFF);
             registerValues.put(regAddr, valU16);
             registerTimestamps.put(regAddr, now);
             lastModbusError = "Write 0x06 OK";
-            return String.format(Locale.US, "Записано 0x%04X = 0x%04X (%d)", regAddr, valU16, valU16);
+            return String.format(Locale.US, "Записано 0x%04X = %d (0x%04X)", regAddr, valU16, valU16);
         }
 
         return "";
@@ -1263,6 +1474,7 @@ public class MainActivity extends Activity {
     private void dumpAllGattServices() {
         if (bluetoothGatt == null || !hasConnectPermission()) return;
         appendLog("🧬 === ДАМП ВСЕХ СЕРВИСОВ, ХАРАКТЕРИСТИК И ЧТЕНИЕ READ-ПОЛЕЙ ===");
+        deviceInfoSummary = "";
         List<BluetoothGattService> services = bluetoothGatt.getServices();
         for (BluetoothGattService s : services) {
             appendLog("Service: " + s.getUuid() + " (inst=" + s.getInstanceId() + ", type=" + s.getType() + ")");
@@ -1275,19 +1487,6 @@ public class MainActivity extends Activity {
             }
         }
         enqueueReadRssi("Dump RSSI");
-    }
-
-    private void runQuickModbusProbe() {
-        if (bluetoothGatt == null || writeCharacteristic == null) {
-            appendLog("⚠️ Нет активной характеристики записи (ff02).");
-            return;
-        }
-        appendLog("⚡ Быстрый тест чтения 0x03 по 1 регистру (0x0000..0x0020)...");
-        for (int addr = 0x0000; addr <= 0x0020; addr++) {
-            byte[] pkt = buildModbusRead03(1, addr, 1);
-            sendFrameToWriteChar(pkt, true, "Probe@0x" + Integer.toHexString(addr), addr, 1);
-        }
-        enqueueReadRssi("Probe RSSI");
     }
 
     // ================== ОЧЕРЕДЬ ОПЕРАЦИЙ BLE ==================
@@ -1334,8 +1533,8 @@ public class MainActivity extends Activity {
                 case WRITE_CHAR:
                     if (op.characteristic != null) {
                         if (op.expectedRegAddr != null) {
-                            lastRequestedReadAddr = op.expectedRegAddr;
-                            lastRequestedReadCount = op.expectedRegCount;
+                            activeReadAddr = op.expectedRegAddr;
+                            activeReadCount = op.expectedRegCount;
                         }
                         op.characteristic.setWriteType(op.writeType);
                         op.characteristic.setValue(op.payload);
@@ -1461,19 +1660,19 @@ public class MainActivity extends Activity {
 
         TextView info = new TextView(this);
         info.setText(
-                "Калибровка SOC литиевой батареи выполняется через полный цикл:\n"
+                "Калибровка SOC литиевой батареи выполняется полным циклом:\n"
                         + "1) Разряд до штатного отключения/низкого SOC;\n"
                         + "2) Непрерывный заряд до 100% без прерываний.\n"
-                        + "Ниже можно прочитать область BMS/регистров или отправить команду записи в конкретный регистр (0x06)."
+                        + "Ниже можно прочитать область регистров или отправить команду 0x06."
         );
         info.setTextSize(11f);
         info.setPadding(0, 0, 0, 10);
         box.addView(info);
 
-        final EditText edBmsStart = createStyledInput("Адрес чтения BMS/настроек (dec или 0xHEX)", "0x0010");
-        final EditText edBmsCount = createStyledInput("Сколько регистров прочитать подряд (1..16)", "8");
-        final EditText edTargetReg = createStyledInput("Регистр для записи (0xHEX или dec, при необходимости)", "0x0000");
-        final EditText edTargetVal = createStyledInput("Новое значение (dec или 0xHEX)", "0");
+        final EditText edBmsStart = createStyledInput("Адрес чтения (dec или 0xHEX)", "0x0010");
+        final EditText edBmsCount = createStyledInput("Сколько регистров прочитать (1..32)", "10");
+        final EditText edTargetReg = createStyledInput("Регистр для записи 0x06 (0xHEX или dec)", "0x0000");
+        final EditText edTargetVal = createStyledInput("Значение (dec или 0xHEX)", "0");
         final CheckBox cbConfirm = new CheckBox(this);
         cbConfirm.setText("Подтверждаю запись в регистр станции");
 
@@ -1484,7 +1683,7 @@ public class MainActivity extends Activity {
         box.addView(cbConfirm);
 
         new AlertDialog.Builder(this)
-                .setTitle("🔋 Батарея: чтение и запись регистров")
+                .setTitle("🔋 Батарея: чтение и калибровка/запись")
                 .setView(box)
                 .setPositiveButton("Записать (0x06)", (d, w) -> {
                     if (!cbConfirm.isChecked()) {
@@ -1504,11 +1703,13 @@ public class MainActivity extends Activity {
                     try {
                         int start = parseFlexibleInt(edBmsStart.getText().toString().trim());
                         int cnt = Math.max(1, Math.min(32, parseFlexibleInt(edBmsCount.getText().toString().trim())));
+                        List<Integer> list = new ArrayList<>();
                         for (int i = 0; i < cnt; i++) {
-                            int addr = start + i;
-                            sendFrameToWriteChar(buildModbusRead03(1, addr, 1), false,
-                                    "BattRead@0x" + Integer.toHexString(addr), addr, 1);
+                            list.add(start + i);
                         }
+                        isScannerRunning = true;
+                        updateUiState();
+                        enqueueAddressListScan(list, 0, false);
                     } catch (Exception e) {
                         Toast.makeText(this, "Ошибка: " + e.getMessage(), Toast.LENGTH_SHORT).show();
                     }
@@ -1524,7 +1725,7 @@ public class MainActivity extends Activity {
 
         final EditText edSlave = createStyledInput("Slave ID (обычно 1)", "1");
         final EditText edStart = createStyledInput("Стартовый регистр (dec или 0xHEX)", "0x000A");
-        final EditText edCount = createStyledInput("Количество регистров (1..64)", "4");
+        final EditText edCount = createStyledInput("Количество регистров (1..64)", "10");
 
         box.addView(edSlave);
         box.addView(edStart);
@@ -1537,7 +1738,7 @@ public class MainActivity extends Activity {
                     try {
                         int slave = parseFlexibleInt(edSlave.getText().toString().trim());
                         int start = parseFlexibleInt(edStart.getText().toString().trim());
-                        int count = Math.max(1, parseFlexibleInt(edCount.getText().toString().trim()));
+                        int count = Math.max(1, Math.min(64, parseFlexibleInt(edCount.getText().toString().trim())));
                         for (int i = 0; i < count; i++) {
                             int addr = start + i;
                             byte[] pkt = buildModbusRead03(slave, addr, 1);
@@ -1628,18 +1829,14 @@ public class MainActivity extends Activity {
         box.setPadding(20, 14, 20, 14);
 
         final EditText edSlave = createStyledInput("Slave ID (обычно 1)", "1");
-        final EditText edFrom = createStyledInput("Начальный адрес (dec или 0xHEX)", "0x0000");
-        final EditText edTo = createStyledInput("Конечный адрес (dec или 0xHEX)", "0x0080");
+        final EditText edFrom = createStyledInput("Начальный адрес (dec или 0xHEX)", "0x0081");
+        final EditText edTo = createStyledInput("Конечный адрес (dec или 0xHEX)", "0x0100");
         final EditText edStep = createStyledInput("Шаг по адресам (напр. 1)", "1");
-        final EditText edBatch = createStyledInput("Регистров в запросе (рекомендуется 1)", "1");
-        final EditText edDelay = createStyledInput("Пауза между запросами (мс, напр. 220)", "220");
 
         box.addView(edSlave);
         box.addView(edFrom);
         box.addView(edTo);
         box.addView(edStep);
-        box.addView(edBatch);
-        box.addView(edDelay);
 
         new AlertDialog.Builder(this)
                 .setTitle("🔎 Сканер диапазона регистров (0x03)")
@@ -1650,9 +1847,7 @@ public class MainActivity extends Activity {
                         int from = parseFlexibleInt(edFrom.getText().toString().trim());
                         int to = parseFlexibleInt(edTo.getText().toString().trim());
                         int step = Math.max(1, parseFlexibleInt(edStep.getText().toString().trim()));
-                        int batch = Math.max(1, Math.min(64, parseFlexibleInt(edBatch.getText().toString().trim())));
-                        int delay = Math.max(80, parseFlexibleInt(edDelay.getText().toString().trim()));
-                        startRangeScan(slave, from, to, step, batch, delay);
+                        startRangeScan(slave, from, to, step);
                     } catch (Exception e) {
                         Toast.makeText(this, "Ошибка ввода: " + e.getMessage(), Toast.LENGTH_SHORT).show();
                     }
@@ -1661,41 +1856,20 @@ public class MainActivity extends Activity {
                 .show();
     }
 
-    private void startRangeScan(final int slave, final int fromAddr, final int toAddr,
-                                final int step, final int batchCount, final int delayMs) {
+    private void startRangeScan(final int slave, final int fromAddr, final int toAddr, final int step) {
         stopRangeScan();
         isScannerRunning = true;
         updateUiState();
 
         appendLog("🔎 Старт сканера регистров: slave=" + slave
                 + ", range=[" + fromAddr + " (0x" + Integer.toHexString(fromAddr) + ") .. "
-                + toAddr + " (0x" + Integer.toHexString(toAddr) + ")], step=" + step
-                + ", batch=" + batchCount + ", delay=" + delayMs + "мс");
+                + toAddr + " (0x" + Integer.toHexString(toAddr) + ")], step=" + step);
 
-        final int[] currentAddr = {fromAddr};
-        rangeScanRunnable = new Runnable() {
-            @Override
-            public void run() {
-                if (!isScannerRunning || !isConnected || bluetoothGatt == null) {
-                    stopRangeScan();
-                    return;
-                }
-                if (currentAddr[0] > toAddr) {
-                    appendLog("✅ Сканирование диапазона завершено.");
-                    stopRangeScan();
-                    return;
-                }
-
-                if (bleQueue.size() < 4) {
-                    int addr = currentAddr[0];
-                    byte[] pkt = buildModbusRead03(slave, addr, batchCount);
-                    sendFrameToWriteChar(pkt, true, "Scan03@0x" + Integer.toHexString(addr), addr, batchCount);
-                    currentAddr[0] += step;
-                }
-                rangeScanHandler.postDelayed(this, delayMs);
-            }
-        };
-        rangeScanHandler.post(rangeScanRunnable);
+        List<Integer> list = new ArrayList<>();
+        for (int a = fromAddr; a <= toAddr; a += step) {
+            list.add(a);
+        }
+        enqueueAddressListScan(list, 0, false);
     }
 
     private void stopRangeScan() {
@@ -1721,8 +1895,8 @@ public class MainActivity extends Activity {
                     return;
                 }
                 if (bleQueue.isEmpty() && !isBleOpInFlight) {
-                    byte[] hb = new byte[]{(byte) 0xAA, 0x55, 0x01, 0x00, 0x00, 0x00};
-                    sendFrameToWriteChar(hb, true, "Heartbeat");
+                    byte[] pkt = buildModbusRead03(1, 0x000A, 1);
+                    sendFrameToWriteChar(pkt, true, "HeartbeatRead0A", 0x000A, 1);
                 }
                 heartbeatHandler.postDelayed(this, DEFAULT_HEARTBEAT_MS);
             }
