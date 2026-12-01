@@ -3,13 +3,13 @@ plugins {
 }
 
 android {
-    namespace 'com.roman.version1'
+    namespace 'com.bluetti.version1'
     compileSdk 34
     defaultConfig {
-        applicationId "com.roman.version1"
+        applicationId "com.bluetti.version1"
         minSdk 26
         targetSdk 34
-        versionCode 234
+        versionCode 235
         versionName "1"
         multiDexEnabled true
     }
@@ -19,7 +19,7 @@ android {
     }
     applicationVariants.all { variant ->
         variant.outputs.all { output ->
-            outputFileName = "Ютуб_загрузка_v1-" + variant.name + ".apk"
+            outputFileName = "блюэтти_v1-" + variant.name + ".apk"
         }
     }
 }
