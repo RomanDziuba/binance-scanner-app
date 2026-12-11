@@ -3,13 +3,13 @@ plugins {
 }
 
 android {
-    namespace 'com.roman.version1'
+    namespace 'com.soundgen.version1'
     compileSdk 34
     defaultConfig {
-        applicationId "com.roman.version1"
+        applicationId "com.soundgen.version1"
         minSdk 26
         targetSdk 34
-        versionCode 250
+        versionCode 251
         versionName "1"
         multiDexEnabled true
     }
@@ -19,7 +19,7 @@ android {
     }
     applicationVariants.all { variant ->
         variant.outputs.all { output ->
-            outputFileName = "QR_код_v1-" + variant.name + ".apk"
+            outputFileName = "Почти Суно_v1-" + variant.name + ".apk"
         }
     }
 }
