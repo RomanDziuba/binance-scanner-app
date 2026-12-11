@@ -1,0 +1,173 @@
+name: AI Music Generator
+on:
+  workflow_dispatch:
+    inputs:
+      prompt:
+        description: 'Текстовый промпт / описание трека'
+        required: true
+        default: 'Energetic night drive melody'
+      genre:
+        description: 'Жанр музыки'
+        required: true
+        default: 'Slap House'
+      duration:
+        description: 'Длительность (сек)'
+        required: true
+        default: '20'
+      track_name:
+        description: 'Имя файла'
+        required: true
+        default: 'AI_Track'
+
+jobs:
+  compose:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python & FFmpeg
+        run: |
+          sudo apt-get update && sudo apt-get install -y ffmpeg
+          pip install numpy scipy requests
+
+      - name: Generate Music from Prompt & Genre
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          USER_PROMPT: ${{ github.event.inputs.prompt }}
+          USER_GENRE: ${{ github.event.inputs.genre }}
+          USER_DURATION: ${{ github.event.inputs.duration }}
+          TRACK_NAME: ${{ github.event.inputs.track_name }}
+        run: |
+          cat << 'EOF' > compose.py
+          import os, hashlib, requests, numpy as np
+          from scipy.io import wavfile
+
+          prompt = os.environ.get("USER_PROMPT", "Night city drive")
+          genre = os.environ.get("USER_GENRE", "Slap House")
+          duration = max(5, min(60, int(os.environ.get("USER_DURATION", "20"))))
+          track_name = os.environ.get("TRACK_NAME", "AI_Track")
+          hf_token = os.environ.get("HF_TOKEN", "").strip()
+
+          full_prompt = f"{genre} track, {prompt}, high quality studio production, rich bass, clear melody"
+          raw_wav = f"{track_name}_raw.wav"
+
+          # Попытка №1: Нейросеть MusicGen через Hugging Face Inference API (если добавлен HF_TOKEN)
+          generated_by_ai = False
+          if hf_token:
+              try:
+                  api_url = "https://api-inference.huggingface.co/models/facebook/musicgen-small"
+                  headers = {"Authorization": f"Bearer {hf_token}"}
+                  resp = requests.post(api_url, headers=headers, json={"inputs": full_prompt}, timeout=90)
+                  if resp.status_code == 200 and len(resp.content) > 10000:
+                      with open(raw_wav, "wb") as f:
+                          f.write(resp.content)
+                      generated_by_ai = True
+                      print("Generated via MusicGen Neural API")
+              except Exception as e:
+                  print("HF API fallback to procedural synth:", e)
+
+          # Попытка №2: Автономный жанровый синтезатор на сервере GitHub (работает всегда без ключей)
+          if not generated_by_ai:
+              sr = 44100
+              seed = int(hashlib.sha256((prompt + genre).encode("utf-8")).hexdigest()[:8], 16)
+              rng = np.random.default_rng(seed)
+
+              genre_cfg = {
+                  "Slap House":        {"bpm": 124, "root": 55.0,  "scale": [0, 3, 5, 7, 10], "kick": True,  "dist": 2.2},
+                  "Club Pop":          {"bpm": 120, "root": 65.41, "scale": [0, 2, 4, 7, 9],  "kick": True,  "dist": 1.3},
+                  "Dance EDM":         {"bpm": 128, "root": 49.0,  "scale": [0, 3, 5, 7, 10], "kick": True,  "dist": 1.8},
+                  "Action Rock":       {"bpm": 140, "root": 41.2,  "scale": [0, 3, 5, 6, 7, 10], "kick": True, "dist": 3.0},
+                  "Acoustic Chanson":  {"bpm": 92,  "root": 73.42, "scale": [0, 2, 3, 5, 7, 8],  "kick": False, "dist": 1.0},
+                  "Ambient Chill":     {"bpm": 80,  "root": 65.41, "scale": [0, 2, 4, 7, 9, 11], "kick": False, "dist": 1.0},
+              }
+              cfg = genre_cfg.get(genre, genre_cfg["Slap House"])
+              bpm = cfg["bpm"]
+              beat_sec = 60.0 / bpm
+              step_sec = beat_sec / 4.0
+              total_samples = int(sr * duration)
+              t = np.linspace(0, duration, total_samples, endpoint=False)
+
+              left = np.zeros(total_samples, dtype=np.float64)
+              right = np.zeros(total_samples, dtype=np.float64)
+
+              chords = [
+                  [0, 3, 7],
+                  [5, 8, 12],
+                  [7, 10, 14],
+                  [3, 7, 10]
+              ]
+              rng.shuffle(chords)
+
+              num_steps = int(duration / step_sec)
+              for step in range(num_steps):
+                  s_start = int(step * step_sec * sr)
+                  s_len = min(int(step_sec * sr), total_samples - s_start)
+                  if s_len <= 0:
+                      break
+                  lt = np.arange(s_len) / sr
+                  bar = (step // 16) % 4
+                  chord = chords[bar]
+
+                  # 1. Ударные (Kick + Hi-Hat + Snare)
+                  if cfg["kick"] and step % 4 == 0:
+                      env_k = np.exp(-lt * 18.0)
+                      freq_k = 48.0 + 110.0 * np.exp(-lt * 35.0)
+                      kick = np.sin(2 * np.pi * freq_k * lt) * env_k * 0.75
+                      left[s_start:s_start+s_len] += kick
+                      right[s_start:s_start+s_len] += kick
+
+                  if step % 4 == 2:
+                      hat = rng.normal(0, 1, s_len) * np.exp(-lt * 45.0) * 0.18
+                      left[s_start:s_start+s_len] += hat * 0.8
+                      right[s_start:s_start+s_len] += hat * 1.1
+
+                  if cfg["kick"] and step % 8 == 4:
+                      snare = (rng.normal(0, 1, s_len) * 0.5 + np.sin(2 * np.pi * 190 * lt) * 0.5) * np.exp(-lt * 20.0) * 0.45
+                      left[s_start:s_start+s_len] += snare
+                      right[s_start:s_start+s_len] += snare
+
+                  # 2. Бас (Slap / Sub)
+                  bass_note = chord[0] if step % 2 == 0 else chord[0] + 12
+                  f_bass = cfg["root"] * (2 ** (bass_note / 12.0))
+                  env_b = np.exp(-lt * (9.0 if "Slap" in genre else 4.0))
+                  bass_wave = np.tanh(np.sin(2 * np.pi * f_bass * lt) * cfg["dist"]) * env_b * 0.42
+                  left[s_start:s_start+s_len] += bass_wave
+                  right[s_start:s_start+s_len] += bass_wave
+
+                  # 3. Мелодия / Арпеджио из хэша промпта
+                  if rng.random() > 0.25:
+                      note_deg = rng.choice(cfg["scale"]) + 24
+                      f_lead = cfg["root"] * (2 ** (note_deg / 12.0))
+                      env_l = np.exp(-lt * 6.5)
+                      lead = (0.6 * np.sin(2 * np.pi * f_lead * lt) + 0.3 * np.sin(2 * np.pi * f_lead * 2 * lt)) * env_l * 0.28
+                      pan = 0.35 + 0.3 * np.sin(step * 0.5)
+                      left[s_start:s_start+s_len] += lead * (1.0 - pan)
+                      right[s_start:s_start+s_len] += lead * pan
+
+                  # 4. Пэд / Атмосфера
+                  for n_off in chord:
+                      f_pad = cfg["root"] * 2.0 * (2 ** (n_off / 12.0))
+                      pad = np.sin(2 * np.pi * f_pad * (lt + step * step_sec)) * 0.06
+                      left[s_start:s_start+s_len] += pad
+                      right[s_start:s_start+s_len] += pad * 0.95
+
+              stereo = np.vstack([left, right]).T
+              peak = np.max(np.abs(stereo))
+              if peak > 0:
+                  stereo = stereo / peak * 0.92
+              wavfile.write(raw_wav, sr, (stereo * 32767).astype(np.int16))
+              print("Generated via GitHub Procedural Genre Synth")
+
+          os.system(f'ffmpeg -y -i "{raw_wav}" -af "loudnorm=I=-14:TP=-1.5:LRA=11" -b:a 320k "{track_name}.mp3"')
+          os.rename(raw_wav, f"{track_name}.wav")
+          EOF
+          python3 compose.py
+
+      - name: Upload Generated Track
+        uses: actions/upload-artifact@v4
+        with:
+          name: "${{ github.event.inputs.track_name }}"
+          path: |
+            *.mp3
+            *.wav
