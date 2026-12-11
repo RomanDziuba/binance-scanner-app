@@ -3,13 +3,13 @@ plugins {
 }
 
 android {
-    namespace 'com.roman.version1'
+    namespace 'com.soundgen.version1'
     compileSdk 34
     defaultConfig {
-        applicationId "com.roman.version1"
+        applicationId "com.soundgen.version1"
         minSdk 26
         targetSdk 34
-        versionCode 261
+        versionCode 262
         versionName "1"
         multiDexEnabled true
     }
