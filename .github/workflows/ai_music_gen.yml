@@ -63,36 +63,25 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Cache SoundFonts & Sample Packs
+      - name: Cache SoundFont
         uses: actions/cache@v4
         with:
           path: ~/.soundfonts
-          key: soundfonts-v4
+          key: studio-sf2-v6
 
-      - name: Install FluidSynth, FFmpeg & Audio Libraries
+      - name: Install Studio Audio Engine
         run: |
           set -e
           sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg fluidsynth fluid-soundfont-gm wget unzip
+          sudo apt-get install -y -qq ffmpeg fluidsynth fluid-soundfont-gm wget
           pip install -q --upgrade pip
           pip install -q numpy scipy requests edge-tts midiutil pydub audioop-lts librosa soundfile
           mkdir -p ~/.soundfonts
-          if [ ! -f ~/.soundfonts/default.sf2 ] && [ -f /usr/share/sounds/sf2/FluidR3_GM.sf2 ]; then
-            cp /usr/share/sounds/sf2/FluidR3_GM.sf2 ~/.soundfonts/default.sf2
+          if [ ! -f ~/.soundfonts/studio.sf2 ]; then
+            wget -q --timeout=30 -O ~/.soundfonts/studio.sf2 "https://github.com/mrbumpy409/GeneralUser-GS/raw/main/GeneralUser_GS_v1.471.sf2" || cp /usr/share/sounds/sf2/FluidR3_GM.sf2 ~/.soundfonts/studio.sf2
           fi
 
-      - name: Download CC0 Live Drum & Loop Samples (Non-blocking)
-        run: |
-          mkdir -p auto_samples
-          (
-            cd auto_samples
-            wget -q --timeout=15 --tries=2 -O drums.zip "https://github.com/crabacus/the-open-source-drumkit/archive/refs/heads/master.zip" || true
-            if [ -f drums.zip ]; then
-              unzip -q -o drums.zip || true
-            fi
-          ) || true
-
-      - name: Compose Dynamic Arrangement & Melodic Singing
+      - name: Studio Vocal & Band Synthesis (MP3 Only)
         env:
           SONG_MODE: ${{ github.event.inputs.mode }}
           VOCAL_SOURCE: ${{ github.event.inputs.vocal_source }}
@@ -119,19 +108,15 @@ jobs:
 
           def safe_int(val, default_val, min_val, max_val):
               try:
-                  n = int(float(str(val).strip()))
-                  return max(min_val, min(max_val, n))
+                  return max(min_val, min(max_val, int(float(str(val).strip()))))
               except Exception:
                   return default_val
 
           def run_cmd(cmd, check=False):
               try:
                   res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-                  if check and res.returncode != 0:
-                      print("CMD WARN:", " ".join(cmd), res.stderr[-400:])
                   return res.returncode == 0
-              except Exception as e:
-                  print("CMD EXC:", e)
+              except Exception:
                   return False
 
           mode = os.environ.get("SONG_MODE", "vocal").strip().lower()
@@ -139,201 +124,172 @@ jobs:
           vocal_style = os.environ.get("VOCAL_STYLE", "lyrical").strip().lower()
           key_note = os.environ.get("KEY_NOTE", "A").strip().upper()
           scale_mode = os.environ.get("SCALE_MODE", "minor").strip().lower()
-          prompt = os.environ.get("USER_PROMPT", "Live acoustic and electric guitar, warm bass, piano, strings").strip()
+          prompt = os.environ.get("USER_PROMPT", "").strip()
           lyrics = os.environ.get("USER_LYRICS", "").strip()
           gender = os.environ.get("VOICE_GENDER", "male").strip().lower()
           timbre = os.environ.get("VOICE_TIMBRE", "baritone").strip().lower()
           lang = os.environ.get("VOCAL_LANG", "ru").strip().lower()
           genre = os.environ.get("USER_GENRE", "Acoustic Chanson").strip()
           duration = safe_int(os.environ.get("USER_DURATION", "60"), 60, 15, 600)
-          raw_name = os.environ.get("TRACK_NAME", "LiveSong").strip()
-          track_name = re.sub(r"[^A-Za-z0-9_-]", "_", raw_name) or "LiveSong"
+          track_name = re.sub(r"[^A-Za-z0-9_-]", "_", os.environ.get("TRACK_NAME", "LiveSong").strip()) or "LiveSong"
 
-          seed = int(hashlib.sha256((prompt + lyrics + genre + key_note + scale_mode + timbre + vocal_style + vocal_source).encode("utf-8")).hexdigest()[:8], 16)
+          seed = int(hashlib.sha256((prompt + lyrics + genre + key_note + scale_mode + timbre + vocal_style).encode()).hexdigest()[:8], 16)
           rng = random.Random(seed)
 
           genre_profiles = {
-              "Acoustic Chanson": {
-                  "bpm": 92, "guitar_verse": 24, "guitar_chorus": 25,
-                  "bass_verse": 32, "bass_chorus": 33, "keys": 0, "lead": 65, "pad": 48, "heavy": False
-              },
-              "Club Pop": {
-                  "bpm": 122, "guitar_verse": 27, "guitar_chorus": 28,
-                  "bass_verse": 33, "bass_chorus": 38, "keys": 4, "lead": 81, "pad": 89, "heavy": True
-              },
-              "Slap House": {
-                  "bpm": 124, "guitar_verse": 27, "guitar_chorus": 30,
-                  "bass_verse": 36, "bass_chorus": 38, "keys": 4, "lead": 80, "pad": 49, "heavy": True
-              },
-              "Dance EDM": {
-                  "bpm": 128, "guitar_verse": 28, "guitar_chorus": 30,
-                  "bass_verse": 38, "bass_chorus": 39, "keys": 5, "lead": 81, "pad": 50, "heavy": True
-              },
-              "Action Rock": {
-                  "bpm": 138, "guitar_verse": 27, "guitar_chorus": 30,
-                  "bass_verse": 33, "bass_chorus": 34, "keys": 0, "lead": 29, "pad": 48, "heavy": True
-              },
-              "Ambient Chill": {
-                  "bpm": 82, "guitar_verse": 24, "guitar_chorus": 24,
-                  "bass_verse": 32, "bass_chorus": 32, "keys": 4, "lead": 65, "pad": 88, "heavy": False
-              },
+              "Acoustic Chanson": {"bpm": 92,  "g_v": 24, "g_c": 25, "b_v": 32, "b_c": 33, "keys": 0, "lead": 65, "pad": 48, "heavy": False},
+              "Club Pop":         {"bpm": 122, "g_v": 27, "g_c": 28, "b_v": 33, "b_c": 38, "keys": 4, "lead": 81, "pad": 89, "heavy": True},
+              "Slap House":       {"bpm": 124, "g_v": 27, "g_c": 30, "b_v": 36, "b_c": 38, "keys": 4, "lead": 80, "pad": 49, "heavy": True},
+              "Dance EDM":        {"bpm": 128, "g_v": 28, "g_c": 30, "b_v": 38, "b_c": 39, "keys": 5, "lead": 81, "pad": 50, "heavy": True},
+              "Action Rock":      {"bpm": 138, "g_v": 27, "g_c": 30, "b_v": 33, "b_c": 34, "keys": 0, "lead": 29, "pad": 48, "heavy": True},
+              "Ambient Chill":    {"bpm": 82,  "g_v": 24, "g_c": 24, "b_v": 32, "b_c": 32, "keys": 4, "lead": 65, "pad": 88, "heavy": False},
           }
           prof = genre_profiles.get(genre, genre_profiles["Acoustic Chanson"])
 
           style_cfg = {
-              "lyrical":  {"rate_adj": -4,  "pitch_adj": 0.0,  "vib_depth": 0.14, "melody_curve": [0, 2, 4, 7, 5, 4, 2, 0],   "tempo_mult": 0.98, "vocal_gain": 4.5},
-              "energetic":{"rate_adj": +4,  "pitch_adj": +1.2, "vib_depth": 0.18, "melody_curve": [0, 4, 7, 12, 9, 7, 5, 7],  "tempo_mult": 1.03, "vocal_gain": 5.5},
-              "bard":     {"rate_adj": -8,  "pitch_adj": -0.8, "vib_depth": 0.10, "melody_curve": [0, 2, 3, 5, 7, 5, 3, 2],    "tempo_mult": 0.95, "vocal_gain": 4.0},
-              "club":     {"rate_adj": +2,  "pitch_adj": +0.6, "vib_depth": 0.12, "melody_curve": [0, 3, 7, 10, 7, 5, 3, 2],   "tempo_mult": 1.02, "vocal_gain": 5.0},
-              "dramatic": {"rate_adj": -6,  "pitch_adj": +0.5, "vib_depth": 0.22, "melody_curve": [0, 5, 7, 8, 7, 5, 3, 2],    "tempo_mult": 0.97, "vocal_gain": 5.5},
-          }.get(vocal_style, {
-              "rate_adj": -4, "pitch_adj": 0.0, "vib_depth": 0.14, "melody_curve": [0, 2, 4, 7, 5, 4, 2, 0], "tempo_mult": 1.0, "vocal_gain": 4.5
-          })
+              "lyrical":  {"rate": -6,  "pitch_adj": 0.0,  "vib": 0.18, "curve": [0, 3, 5, 7, 5, 3, 2, 0],   "t_mult": 0.98, "gain": 5.0},
+              "energetic":{"rate": +2,  "pitch_adj": +1.5, "vib": 0.22, "curve": [0, 4, 7, 12, 10, 7, 5, 7], "t_mult": 1.03, "gain": 6.0},
+              "bard":     {"rate": -10, "pitch_adj": -0.5, "vib": 0.14, "curve": [0, 2, 3, 5, 7, 5, 3, 2],   "t_mult": 0.95, "gain": 4.5},
+              "club":     {"rate": +0,  "pitch_adj": +0.8, "vib": 0.15, "curve": [0, 3, 7, 10, 7, 5, 3, 2],  "t_mult": 1.02, "gain": 5.5},
+              "dramatic": {"rate": -8,  "pitch_adj": +0.5, "vib": 0.26, "curve": [0, 5, 7, 8, 7, 5, 3, 2],   "t_mult": 0.97, "gain": 6.0},
+          }.get(vocal_style, {"rate": -6, "pitch_adj": 0.0, "vib": 0.18, "curve": [0, 3, 5, 7, 5, 3, 2, 0], "t_mult": 1.0, "gain": 5.0})
 
-          # Вычисляем базовую MIDI-ноту выбранной тональности (в малой/средней октаве ~45..56)
           note_offsets = {"C": 48, "D": 50, "E": 52, "F": 53, "G": 55, "A": 45, "B": 47}
           root = note_offsets.get(key_note, 45)
           is_major = (scale_mode == "major")
           third_iv = 4 if is_major else 3
           fifth_iv = 7
           sixth_iv = 9 if is_major else 8
-          seventh_iv = 11 if is_major else 10
+          bpm = max(70, min(160, int(prof["bpm"] * style_cfg["t_mult"])))
 
-          bpm = max(70, min(160, int(prof["bpm"] * style_cfg["tempo_mult"])))
-
-          def sing_audio_array(y, sr_a, base_semitones, phrase_idx, is_chorus):
-              if y is None or len(y) < 500:
+          def studio_sing_phrase(y, sr, base_semi, p_idx, is_chorus):
+              if y is None or len(y) < 800:
                   return y
-              parts = np.array_split(y, 4)
-              curve = style_cfg["melody_curve"]
-              out_parts = []
-              for i, part in enumerate(parts):
-                  if len(part) < 200:
-                      out_parts.append(part)
+              onsets = librosa.onset.onset_detect(y=y, sr=sr, units='samples', backtrack=True)
+              if len(onsets) < 2:
+                  cuts = np.linspace(0, len(y), 6, dtype=int)
+              else:
+                  cuts = np.unique(np.concatenate([[0], onsets, [len(y)]]))
+
+              curve = style_cfg["curve"]
+              sung_syllables = []
+              for i in range(len(cuts) - 1):
+                  seg = y[cuts[i]:cuts[i+1]]
+                  if len(seg) < 250:
+                      sung_syllables.append(seg)
                       continue
-                  deg = curve[(phrase_idx * 3 + i + (2 if is_chorus else 0)) % len(curve)]
-                  note_shift = base_semitones + (deg * 0.55) + style_cfg["pitch_adj"]
-                  t_p = np.arange(len(part), dtype=np.float64) / sr_a
-                  vib = np.sin(2.0 * np.pi * 5.2 * t_p) * style_cfg["vib_depth"]
-                  eff_shift = float(note_shift + np.mean(vib))
+
+                  deg = curve[(p_idx * 2 + i + (3 if is_chorus else 0)) % len(curve)]
+                  shift = base_semi + (deg * 0.65) + style_cfg["pitch_adj"]
+
+                  is_last = (i >= len(cuts) - 3)
+                  if is_last and len(seg) > 1500:
+                      try:
+                          seg = librosa.effects.time_stretch(seg.astype(np.float64), rate=0.78)
+                      except Exception:
+                          pass
+
+                  t_arr = np.arange(len(seg), dtype=np.float64) / sr
+                  vib_rate = 5.6 if is_last else 4.8
+                  vib_depth = style_cfg["vib"] * (1.5 if is_last else 0.7)
+                  vib = np.sin(2.0 * np.pi * vib_rate * t_arr) * vib_depth
+
                   try:
-                      sung_p = librosa.effects.pitch_shift(part.astype(np.float64), sr=sr_a, n_steps=eff_shift)
-                      out_parts.append(sung_p)
+                      pitched = librosa.effects.pitch_shift(seg.astype(np.float64), sr=sr, n_steps=float(shift + np.mean(vib)))
+                      fade = min(int(0.015 * sr), len(pitched) // 3)
+                      if fade > 10:
+                          pitched[:fade] *= np.linspace(0, 1, fade)
+                          pitched[-fade:] *= np.linspace(1, 0, fade)
+                      sung_syllables.append(pitched)
                   except Exception:
-                      out_parts.append(part.astype(np.float64))
-              return np.concatenate(out_parts)
+                      sung_syllables.append(seg.astype(np.float64))
+
+              main_vocal = np.concatenate(sung_syllables)
+              try:
+                  double_vocal = librosa.effects.pitch_shift(main_vocal, sr=sr, n_steps=0.14)
+                  delay = int(0.022 * sr)
+                  double_padded = np.pad(double_vocal, (delay, 0))[:len(main_vocal)]
+                  return (main_vocal * 0.85) + (double_padded * 0.35)
+              except Exception:
+                  return main_vocal
 
           vocal_track_path = "vocal_singing.wav"
           has_vocal = False
+          base_semi = {"male": -2.0, "female": +4.0}.get(gender, 0.0) + {"bass": -3.5, "baritone": -1.5, "tenor": +1.5, "alto": -1.0, "soprano": +3.0, "whisper": -0.5}.get(timbre, 0.0)
 
-          gender_base_semi = {"male": -2.0, "female": +4.0}.get(gender, 0.0)
-          timbre_semi = {"bass": -3.5, "baritone": -1.5, "tenor": +1.5, "alto": -1.0, "soprano": +3.0, "whisper": -0.5}.get(timbre, 0.0)
-          base_semi = gender_base_semi + timbre_semi
-
-          # 1. Умная нарезка твоего голоса по паузам (librosa.effects.split) + пение по мелодии
           user_vocal_candidates = glob.glob("samples/user_vocal.*")
           if mode == "vocal" and vocal_source == "user_voice" and user_vocal_candidates:
-              src_vocal = user_vocal_candidates[0]
-              ok = run_cmd([
-                  "ffmpeg", "-y", "-i", src_vocal,
-                  "-af", "highpass=f=110,lowpass=f=9500,afftdn=nf=-20",
-                  "-ar", "44100", "-ac", "1", "user_clean.wav"
-              ], check=True)
-              if ok and os.path.exists("user_clean.wav"):
+              if run_cmd(["ffmpeg", "-y", "-i", user_vocal_candidates[0], "-af", "highpass=f=110,lowpass=f=10000,afftdn=nf=-22", "-ar", "44100", "-ac", "1", "user_clean.wav"], check=True):
                   try:
                       y_u, sr_u = librosa.load("user_clean.wav", sr=44100, mono=True)
-                      # Находим интервалы речи/вокала по паузам (тишина ниже -28 dB)
-                      intervals = librosa.effects.split(y_u, top_db=28, frame_length=2048, hop_length=512)
-                      phrase_segments = []
-                      for s_idx, e_idx in intervals:
-                          seg_arr = y_u[s_idx:e_idx]
-                          # Отбрасываем случайные короткие щелчки (< 0.22 сек)
-                          if len(seg_arr) >= int(0.22 * sr_u):
-                              phrase_segments.append(seg_arr)
+                      intervals = librosa.effects.split(y_u, top_db=26, frame_length=2048, hop_length=512)
+                      phrases = [y_u[s:e] for s, e in intervals if (e - s) >= int(0.25 * sr_u)]
+                      if not phrases and len(y_u) > 500:
+                          win = int(2.8 * sr_u)
+                          phrases = [y_u[i:i+win] for i in range(0, len(y_u), win) if len(y_u[i:i+win]) > int(0.3 * sr_u)]
 
-                      # Если пауз не нашлось (например, сплошной шум/запись), делим на логические фразы по ~2.5 сек
-                      if not phrase_segments and len(y_u) > 500:
-                          win = max(1, int(2.5 * sr_u))
-                          phrase_segments = [y_u[i:i + win] for i in range(0, len(y_u), win) if len(y_u[i:i + win]) > int(0.3 * sr_u)]
-
-                      if phrase_segments:
+                      if phrases:
                           singing_full = AudioSegment.silent(duration=2000)
                           bar_ms = int((60.0 / bpm) * 4 * 1000)
-                          added_p = 0
-                          for p_i, p_arr in enumerate(phrase_segments):
-                              is_ch = ((p_i // 4) % 2 == 1)
-                              sung_p = sing_audio_array(p_arr, sr_u, base_semi, p_i, is_ch)
-                              p_wav = f"uphrase_{p_i}.wav"
-                              sf.write(p_wav, np.clip(sung_p, -0.98, 0.98), sr_u)
-                              p_seg = AudioSegment.from_wav(p_wav)
-                              # Выравниваем паузу после фразы так, чтобы фразы дышали в такт
-                              pause_ms = max(250, min(1200, bar_ms - (len(p_seg) % bar_ms) if bar_ms > 0 else 400))
-                              singing_full += p_seg + AudioSegment.silent(duration=pause_ms)
-                              added_p += 1
-
-                          if added_p > 0:
-                              singing_full.export(vocal_track_path, format="wav")
-                              has_vocal = True
-                              duration = max(duration, int(len(singing_full) / 1000.0) + 4)
+                          for p_i, p_arr in enumerate(phrases):
+                              sung_p = studio_sing_phrase(p_arr, sr_u, base_semi, p_i, ((p_i // 4) % 2 == 1))
+                              sf.write(f"up_{p_i}.wav", np.clip(sung_p, -0.98, 0.98), sr_u)
+                              p_seg = AudioSegment.from_wav(f"up_{p_i}.wav")
+                              pause = max(220, min(1100, bar_ms - (len(p_seg) % bar_ms) if bar_ms > 0 else 380))
+                              singing_full += p_seg + AudioSegment.silent(duration=pause)
+                          singing_full.export(vocal_track_path, format="wav")
+                          has_vocal = True
+                          duration = max(duration, int(len(singing_full) / 1000.0) + 4)
                   except Exception as e:
-                      print("User vocal split/sing err:", e)
+                      print("User vocal err:", e)
 
-          # 2. Режим по умолчанию (построчный синтез + мелодическая вокализация)
-          async def synth_phrase(text_line, out_mp3):
-              voice_map = {
-                  ("ru", "male"):   "ru-RU-DmitryNeural",
-                  ("ru", "female"): "ru-RU-SvetlanaNeural",
-                  ("uk", "male"):   "uk-UA-OstapNeural",
-                  ("uk", "female"): "uk-UA-PolinaNeural",
-                  ("en", "male"):   "en-US-AndrewNeural",
-                  ("en", "female"): "en-US-AvaNeural",
+          async def synth_tts(text_line, out_mp3):
+              v_map = {
+                  ("ru", "male"): "ru-RU-DmitryNeural", ("ru", "female"): "ru-RU-SvetlanaNeural",
+                  ("uk", "male"): "uk-UA-OstapNeural",  ("uk", "female"): "uk-UA-PolinaNeural",
+                  ("en", "male"): "en-US-AndrewNeural",  ("en", "female"): "en-US-AvaNeural",
               }
-              selected_voice = voice_map.get((lang, gender), "ru-RU-DmitryNeural")
-              pitch_hz = {"bass": "-12Hz", "baritone": "-5Hz", "tenor": "+5Hz", "alto": "-3Hz", "soprano": "+9Hz", "whisper": "+0Hz"}.get(timbre, "+0Hz")
-              rate_pct = max(-25, min(20, -6 + style_cfg["rate_adj"]))
-              rate_str = f"{rate_pct:+d}%"
-
-              for attempt in range(3):
+              voice = v_map.get((lang, gender), "ru-RU-DmitryNeural")
+              p_hz = {"bass": "-12Hz", "baritone": "-5Hz", "tenor": "+5Hz", "alto": "-3Hz", "soprano": "+9Hz", "whisper": "+0Hz"}.get(timbre, "+0Hz")
+              r_str = f"{max(-25, min(15, style_cfg['rate'])):+d}%"
+              for _ in range(3):
                   try:
-                      comm = edge_tts.Communicate(text_line, selected_voice, pitch=pitch_hz, rate=rate_str)
-                      await asyncio.wait_for(comm.save(out_mp3), timeout=25)
+                      await asyncio.wait_for(edge_tts.Communicate(text_line, voice, pitch=p_hz, rate=r_str).save(out_mp3), timeout=25)
                       if os.path.exists(out_mp3) and os.path.getsize(out_mp3) > 500:
                           return True
-                  except Exception as e:
-                      print(f"TTS attempt {attempt+1} err:", e)
-                      await asyncio.sleep(1.2)
+                  except Exception:
+                      await asyncio.sleep(1.0)
               return False
 
           if not has_vocal and mode == "vocal" and lyrics:
-              raw_lines = [re.sub(r"\[.*?\]", "", l).strip() for l in lyrics.split("\n")]
-              lines = [l for l in raw_lines if len(l) > 1]
+              lines = [re.sub(r"\[.*?\]", "", l).strip() for l in lyrics.split("\n") if len(re.sub(r"\[.*?\]", "", l).strip()) > 1]
               if lines:
                   singing_full = AudioSegment.silent(duration=2200)
                   added = 0
                   for idx, line_txt in enumerate(lines):
-                      tmp_mp3 = f"pline_{idx}.mp3"
-                      tmp_wav = f"pline_{idx}.wav"
-                      if not asyncio.run(synth_phrase(line_txt[:200], tmp_mp3)):
-                          continue
-                      try:
-                          y_l, sr_l = librosa.load(tmp_mp3, sr=44100, mono=True)
-                          is_ch = ((idx // 4) % 2 == 1)
-                          y_sung = sing_audio_array(y_l, sr_l, base_semi * 0.4, idx, is_ch)
-                          sf.write(tmp_wav, np.clip(y_sung, -0.98, 0.98), sr_l)
-                          seg = AudioSegment.from_wav(tmp_wav)
-                          singing_full += seg + AudioSegment.silent(duration=350)
-                          added += 1
-                      except Exception as e:
-                          print("Phrase sing err:", e)
+                      mp3_f, wav_f = f"pl_{idx}.mp3", f"pl_{idx}.wav"
+                      if asyncio.run(synth_tts(line_txt[:200], mp3_f)):
+                          try:
+                              y_l, sr_l = librosa.load(mp3_f, sr=44100, mono=True)
+                              y_sung = studio_sing_phrase(y_l, sr_l, base_semi * 0.35, idx, ((idx // 4) % 2 == 1))
+                              sf.write(wav_f, np.clip(y_sung, -0.98, 0.98), sr_l)
+                              singing_full += AudioSegment.from_wav(wav_f) + AudioSegment.silent(duration=320)
+                              added += 1
+                          except Exception:
+                              pass
                   if added > 0:
                       singing_full.export(vocal_track_path, format="wav")
                       has_vocal = True
                       duration = max(duration, int(len(singing_full) / 1000.0) + 4)
 
-          # 3. Динамическая аранжировка по частям песни в заданной тональности и ладу
           midi = MIDIFile(10)
-          for ch_i in range(10):
-              midi.addTempo(ch_i, 0, bpm)
+          for c in range(10):
+              midi.addTempo(c, 0, bpm)
+
+          midi.addControllerEvent(0, 0, 0, 10, 35)
+          midi.addControllerEvent(1, 1, 0, 10, 64)
+          midi.addControllerEvent(2, 2, 0, 10, 92)
+          midi.addControllerEvent(3, 3, 0, 10, 64)
 
           tonic = [0, third_iv, fifth_iv]
           subdom = [5, 5 + third_iv, 5 + fifth_iv]
@@ -344,177 +300,154 @@ jobs:
           prog_chorus = [tonic, dom, vi_chord, subdom]
           prog_bridge = [subdom, tonic, dom, tonic]
 
-          total_beats = int((duration * bpm) / 60.0) + 4
-          total_bars = max(4, total_beats // 4)
+          total_bars = max(4, (int((duration * bpm) / 60.0) + 4) // 4)
+
+          def hum_t(t):
+              return max(0.0, t + rng.uniform(-0.025, 0.025))
+
+          def hum_v(v):
+              return max(25, min(125, v + rng.randint(-7, 7)))
 
           for bar in range(total_bars):
               b_start = bar * 4.0
-              progress = bar / float(total_bars)
+              prog_ratio = bar / float(total_bars)
               if bar < 2:
-                  section = "intro"
-                  prog = prog_verse
-              elif progress < 0.35:
-                  section = "verse1"
-                  prog = prog_verse
-              elif progress < 0.60:
-                  section = "chorus1"
-                  prog = prog_chorus
-              elif progress < 0.75:
-                  section = "bridge"
-                  prog = prog_bridge
+                  sec, prog = "intro", prog_verse
+              elif prog_ratio < 0.35:
+                  sec, prog = "verse1", prog_verse
+              elif prog_ratio < 0.60:
+                  sec, prog = "chorus1", prog_chorus
+              elif prog_ratio < 0.75:
+                  sec, prog = "bridge", prog_bridge
               else:
-                  section = "chorus2"
-                  prog = prog_chorus
+                  sec, prog = "chorus2", prog_chorus
 
               chord = prog[bar % 4]
-              is_heavy_sec = section in ("chorus1", "chorus2") or (section == "bridge" and prof["heavy"])
+              heavy = sec in ("chorus1", "chorus2") or (sec == "bridge" and prof["heavy"])
 
-              g_prog = prof["guitar_chorus"] if is_heavy_sec else prof["guitar_verse"]
-              b_prog = prof["bass_chorus"] if is_heavy_sec else prof["bass_verse"]
-              midi.addProgramChange(0, 0, b_start, g_prog)
-              midi.addProgramChange(1, 1, b_start, b_prog)
+              midi.addProgramChange(0, 0, b_start, prof["g_c"] if heavy else prof["g_v"])
+              midi.addProgramChange(1, 1, b_start, prof["b_c"] if heavy else prof["b_v"])
               midi.addProgramChange(2, 2, b_start, prof["keys"])
               midi.addProgramChange(3, 3, b_start, prof["pad"])
               midi.addProgramChange(4, 4, b_start, prof["lead"])
 
-              pad_vel = 76 if is_heavy_sec else (38 if section == "intro" else 52)
-              for note in chord:
-                  midi.addNote(3, 3, max(24, min(108, root + 12 + note)), b_start, 4.0, pad_vel)
+              p_vel = 78 if heavy else (40 if sec == "intro" else 54)
+              for n in chord:
+                  midi.addNote(3, 3, max(24, min(108, root + 12 + n)), b_start, 4.0, hum_v(p_vel))
 
-              key_vel = 84 if is_heavy_sec else 58
+              k_vel = 86 if heavy else 60
               if bar % 2 == 0:
-                  for note in chord:
-                      midi.addNote(2, 2, max(24, min(108, root + 24 + note)), b_start, 1.5, key_vel)
-                      midi.addNote(2, 2, max(24, min(108, root + 24 + note)), b_start + 2.0, 1.5, max(40, key_vel - 10))
+                  for n in chord:
+                      midi.addNote(2, 2, max(24, min(108, root + 24 + n)), hum_t(b_start), 1.6, hum_v(k_vel))
+                      midi.addNote(2, 2, max(24, min(108, root + 24 + n)), hum_t(b_start + 2.0), 1.6, hum_v(k_vel - 10))
               else:
-                  for idx_n, note in enumerate(chord):
-                      midi.addNote(2, 2, max(24, min(108, root + 24 + note)), b_start + idx_n * 1.0, 1.0, key_vel)
-                  midi.addNote(2, 2, max(24, min(108, root + 36 + chord[0])), b_start + 3.0, 1.0, key_vel)
+                  for idx_n, n in enumerate(chord):
+                      midi.addNote(2, 2, max(24, min(108, root + 24 + n)), hum_t(b_start + idx_n), 0.9, hum_v(k_vel))
+                  midi.addNote(2, 2, max(24, min(108, root + 36 + chord[0])), hum_t(b_start + 3.0), 0.9, hum_v(k_vel))
 
-              bass_vel = 104 if is_heavy_sec else 76
-              if section == "intro":
-                  midi.addNote(1, 1, max(24, min(108, root - 12 + chord[0])), b_start, 4.0, bass_vel - 10)
-              elif is_heavy_sec:
-                  for sub_i, off_d in enumerate([0.0, 0.75, 1.5, 2.25, 3.0, 3.5]):
-                      n_pick = chord[0] if sub_i % 2 == 0 else (chord[2] + (12 if sub_i == 4 else 0))
-                      midi.addNote(1, 1, max(24, min(108, root - 12 + n_pick)), b_start + off_d, 0.5, bass_vel)
+              b_vel = 106 if heavy else 78
+              if sec == "intro":
+                  midi.addNote(1, 1, max(24, min(108, root - 12 + chord[0])), b_start, 4.0, b_vel - 10)
+              elif heavy:
+                  for s_i, off in enumerate([0.0, 0.75, 1.5, 2.25, 3.0, 3.5]):
+                      npk = chord[0] if s_i % 2 == 0 else (chord[2] + (12 if s_i == 4 else 0))
+                      midi.addNote(1, 1, max(24, min(108, root - 12 + npk)), hum_t(b_start + off), 0.45, hum_v(b_vel))
               else:
-                  midi.addNote(1, 1, max(24, min(108, root - 12 + chord[0])), b_start, 2.0, bass_vel)
-                  midi.addNote(1, 1, max(24, min(108, root - 12 + chord[1])), b_start + 2.0, 2.0, bass_vel - 8)
+                  midi.addNote(1, 1, max(24, min(108, root - 12 + chord[0])), hum_t(b_start), 1.9, hum_v(b_vel))
+                  midi.addNote(1, 1, max(24, min(108, root - 12 + chord[1])), hum_t(b_start + 2.0), 1.9, hum_v(b_vel - 8))
 
-              if section != "intro":
-                  if is_heavy_sec:
-                      strum_steps = [0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5]
-                      for s_i, st in enumerate(strum_steps):
-                          n_g = chord[s_i % len(chord)] + (12 if s_i % 4 == 0 else 0)
-                          vel_g = 96 if s_i % 2 == 0 else 74
-                          midi.addNote(0, 0, max(24, min(108, root + 12 + n_g)), b_start + st, 0.45, vel_g)
+              if sec != "intro":
+                  if heavy:
+                      for s_i, st in enumerate([0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5]):
+                          ng = chord[s_i % len(chord)] + (12 if s_i % 4 == 0 else 0)
+                          midi.addNote(0, 0, max(24, min(108, root + 12 + ng)), hum_t(b_start + st), 0.42, hum_v(96 if s_i % 2 == 0 else 74))
                   else:
-                      arp_notes = [chord[0], chord[1], chord[2], chord[1], chord[2], chord[0] + 12, chord[1], chord[2]]
-                      for s_i, n_g in enumerate(arp_notes):
-                          midi.addNote(0, 0, max(24, min(108, root + 12 + n_g)), b_start + s_i * 0.5, 0.5, 76)
+                      arp = [chord[0], chord[1], chord[2], chord[1], chord[2], chord[0] + 12, chord[1], chord[2]]
+                      for s_i, ng in enumerate(arp):
+                          midi.addNote(0, 0, max(24, min(108, root + 12 + ng)), hum_t(b_start + s_i * 0.5), 0.48, hum_v(78))
 
-              if (not has_vocal or section in ("chorus1", "chorus2", "bridge")) and rng.random() > 0.25:
-                  lead_motif = [chord[2] + 12, chord[1] + 12, chord[2] + 12, chord[0] + 24]
-                  for m_i, m_n in enumerate(lead_motif):
+              if (not has_vocal or sec in ("chorus1", "chorus2", "bridge")) and rng.random() > 0.25:
+                  motif = [chord[2] + 12, chord[1] + 12, chord[2] + 12, chord[0] + 24]
+                  for m_i, mn in enumerate(motif):
                       if rng.random() > 0.2:
-                          midi.addNote(4, 4, max(36, min(108, root + 12 + m_n)), b_start + m_i * 1.0, 0.85, 78 if has_vocal else 92)
+                          midi.addNote(4, 4, max(36, min(108, root + 12 + mn)), hum_t(b_start + m_i), 0.85, hum_v(76 if has_vocal else 94))
 
-              if section in ("chorus1", "chorus2") and bar % 4 == 0:
-                  midi.addNote(9, 9, 49, b_start, 1.5, 95)
+              if sec in ("chorus1", "chorus2") and bar % 4 == 0:
+                  midi.addNote(9, 9, 49, b_start, 1.5, 98)
 
-              for b_offset in range(4):
-                  cur_b = b_start + b_offset
-                  if section == "intro":
-                      if b_offset % 2 == 0:
-                          midi.addNote(9, 9, 42, cur_b, 0.4, 55)
+              is_fill_bar = (bar % 4 == 3 and sec != "intro")
+              for bo in range(4):
+                  cb = b_start + bo
+                  if sec == "intro":
+                      if bo % 2 == 0:
+                          midi.addNote(9, 9, 42, hum_t(cb), 0.4, 55)
                   else:
-                      if is_heavy_sec:
-                          midi.addNote(9, 9, 36, cur_b, 0.4, 108)
-                          if b_offset == 2 and prof["heavy"]:
-                              midi.addNote(9, 9, 36, cur_b + 0.5, 0.3, 92)
+                      if heavy:
+                          midi.addNote(9, 9, 36, hum_t(cb), 0.4, hum_v(110))
+                          if bo == 2 and prof["heavy"]:
+                              midi.addNote(9, 9, 36, hum_t(cb + 0.5), 0.3, hum_v(92))
                       else:
-                          if b_offset in (0, 2):
-                              midi.addNote(9, 9, 36, cur_b, 0.4, 92)
-                          elif b_offset == 3 and rng.random() > 0.5:
-                              midi.addNote(9, 9, 36, cur_b + 0.5, 0.3, 76)
+                          if bo in (0, 2):
+                              midi.addNote(9, 9, 36, hum_t(cb), 0.4, hum_v(94))
 
-                      if b_offset in (1, 3):
-                          midi.addNote(9, 9, 38, cur_b, 0.4, 102 if is_heavy_sec else 84)
+                      if bo in (1, 3):
+                          midi.addNote(9, 9, 38, hum_t(cb), 0.4, hum_v(104 if heavy else 86))
 
-                      hat_vel = 84 if is_heavy_sec else 66
-                      midi.addNote(9, 9, 42, cur_b, 0.25, hat_vel)
-                      if is_heavy_sec or b_offset in (1, 3):
-                          midi.addNote(9, 9, 46 if (is_heavy_sec and b_offset == 3) else 42, cur_b + 0.5, 0.25, max(45, hat_vel - 14))
+                      if is_fill_bar and bo == 3:
+                          midi.addNote(9, 9, 48, hum_t(cb + 0.25), 0.2, 85)
+                          midi.addNote(9, 9, 45, hum_t(cb + 0.50), 0.2, 90)
+                          midi.addNote(9, 9, 41, hum_t(cb + 0.75), 0.2, 95)
+                      else:
+                          hv = 84 if heavy else 66
+                          midi.addNote(9, 9, 42, hum_t(cb), 0.25, hum_v(hv))
+                          if heavy or bo in (1, 3):
+                              midi.addNote(9, 9, 46 if (heavy and bo == 3) else 42, hum_t(cb + 0.5), 0.25, hum_v(hv - 14))
 
           with open("band.mid", "wb") as f:
               midi.writeFile(f)
 
-          sf2_path = os.path.expanduser("~/.soundfonts/default.sf2")
-          rendered_band = False
-          if os.path.exists(sf2_path):
-              rendered_band = run_cmd([
-                  "fluidsynth", "-ni", "-g", "1.0", sf2_path, "band.mid", "-F", "band_live.wav", "-r", "44100"
-              ], check=True)
+          sf2_path = os.path.expanduser("~/.soundfonts/studio.sf2")
+          if not os.path.exists(sf2_path):
+              sf2_path = "/usr/share/sounds/sf2/FluidR3_GM.sf2"
 
-          if rendered_band and os.path.exists("band_live.wav") and os.path.getsize("band_live.wav") > 1000:
+          if os.path.exists(sf2_path) and run_cmd(["fluidsynth", "-ni", "-g", "1.1", sf2_path, "band.mid", "-F", "band_live.wav", "-r", "44100"], check=True):
               band_audio = AudioSegment.from_wav("band_live.wav")
           else:
               band_audio = AudioSegment.silent(duration=duration * 1000, frame_rate=44100)
 
-          extra_samples = [
-              p for p in (glob.glob("samples/*.wav") + glob.glob("samples/*.mp3"))
-              if "user_vocal." not in os.path.basename(p)
-          ]
-          if not extra_samples:
-              extra_samples = glob.glob("auto_samples/**/*.wav", recursive=True)[:12]
-          if extra_samples:
-              try:
-                  sample_seg = AudioSegment.from_file(rng.choice(extra_samples)) - 10
-                  if len(sample_seg) > 200:
-                      pos_ms = 2000
-                      step_ms = max(4000, int((60.0 / bpm) * 4 * 1000))
-                      while pos_ms + len(sample_seg) < len(band_audio):
-                          band_audio = band_audio.overlay(sample_seg, position=pos_ms)
-                          pos_ms += step_ms
-              except Exception as e:
-                  print("Sample overlay err:", e)
-
           if has_vocal and os.path.exists(vocal_track_path):
-              ok_fx = run_cmd([
-                  "ffmpeg", "-y", "-i", vocal_track_path,
-                  "-af", "highpass=f=100,equalizer=f=2800:t=q:w=1.5:g=4.5,aecho=0.82:0.78:60|120:0.30|0.18,acompressor=threshold=-15dB:ratio=3.2:attack=10:release=130",
-                  "vocal_fx.wav"
-              ], check=True)
-              vocal_src_fx = "vocal_fx.wav" if (ok_fx and os.path.exists("vocal_fx.wav")) else vocal_track_path
+              v_chain = (
+                  "highpass=f=100,"
+                  "equalizer=f=3100:t=q:w=1.4:g=4.5,"
+                  "equalizer=f=8500:t=q:w=1.2:g=3.0,"
+                  "chorus=0.5:0.9:50|60:0.4|0.32:0.25|0.4:2|2.3,"
+                  "aecho=0.8:0.85:65|130:0.32|0.20,"
+                  "acompressor=threshold=-16dB:ratio=3.5:attack=8:release=120"
+              )
+              ok_fx = run_cmd(["ffmpeg", "-y", "-i", vocal_track_path, "-af", v_chain, "vocal_fx.wav"], check=True)
+              v_src = "vocal_fx.wav" if (ok_fx and os.path.exists("vocal_fx.wav")) else vocal_track_path
               try:
-                  vocal_fx = AudioSegment.from_wav(vocal_src_fx) + float(style_cfg["vocal_gain"])
-                  if len(vocal_fx) > len(band_audio):
-                      band_audio = band_audio + AudioSegment.silent(duration=len(vocal_fx) - len(band_audio) + 1500)
-                  final_mix = (band_audio - 3.5).overlay(vocal_fx)
+                  v_seg = AudioSegment.from_wav(v_src) + float(style_cfg["gain"])
+                  if len(v_seg) > len(band_audio):
+                      band_audio += AudioSegment.silent(duration=len(v_seg) - len(band_audio) + 1500)
+                  final_mix = (band_audio - 3.8).overlay(v_seg)
               except Exception:
                   final_mix = band_audio
           else:
               final_mix = band_audio
 
           final_mix.export("raw_master.wav", format="wav")
-          ok_mp3 = run_cmd([
-              "ffmpeg", "-y", "-i", "raw_master.wav",
-              "-af", "acompressor=threshold=-14dB:ratio=2.2:attack=15:release=150,loudnorm=I=-13:TP=-1.0:LRA=9",
-              "-b:a", "320k", f"{track_name}.mp3"
-          ], check=True)
-          if not ok_mp3 or not os.path.exists(f"{track_name}.mp3"):
+          master_chain = "extrastereo=m=1.25,acompressor=threshold=-14dB:ratio=2.5:attack=12:release=140,loudnorm=I=-12:TP=-1.0:LRA=8"
+          if not run_cmd(["ffmpeg", "-y", "-i", "raw_master.wav", "-af", master_chain, "-b:a", "320k", f"{track_name}.mp3"], check=True):
               run_cmd(["ffmpeg", "-y", "-i", "raw_master.wav", "-b:a", "192k", f"{track_name}.mp3"], check=False)
 
           if os.path.exists("raw_master.wav"):
-              os.rename("raw_master.wav", f"{track_name}.wav")
+              os.remove("raw_master.wav")
           EOF
           python3 studio_engine.py
 
-      - name: Upload Live Song
+      - name: Upload Track MP3 Only
         uses: actions/upload-artifact@v4
         with:
           name: "${{ github.event.inputs.track_name }}"
-          path: |
-            *.mp3
-            *.wav
+          path: "${{ github.event.inputs.track_name }}.mp3"
