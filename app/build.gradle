@@ -9,7 +9,7 @@ android {
         applicationId "com.soundgen.version1"
         minSdk 26
         targetSdk 34
-        versionCode 259
+        versionCode 260
         versionName "1"
         multiDexEnabled true
     }
