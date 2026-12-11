@@ -63,7 +63,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg fluidsynth fluid-soundfont-gm wget unzip
           pip install -q --upgrade pip
-          pip install -q numpy scipy requests edge-tts midiutil pydub librosa soundfile
+          pip install -q numpy scipy requests edge-tts midiutil pydub audioop-lts librosa soundfile
           mkdir -p ~/.soundfonts
           if [ ! -f ~/.soundfonts/default.sf2 ] && [ -f /usr/share/sounds/sf2/FluidR3_GM.sf2 ]; then
             cp /usr/share/sounds/sf2/FluidR3_GM.sf2 ~/.soundfonts/default.sf2
