@@ -6,6 +6,10 @@ on:
         description: 'Режим (vocal или instrumental)'
         required: true
         default: 'vocal'
+      vocal_source:
+        description: 'Источник голоса (default или user_voice)'
+        required: true
+        default: 'default'
       prompt:
         description: 'Стиль музыки и настроение'
         required: true
@@ -66,7 +70,6 @@ jobs:
         run: |
           mkdir -p auto_samples
           cd auto_samples
-          # Скачиваем открытый набор живых ударных и перкуссии с GitHub (CC0 / MIT)
           wget -q -O drums.zip "https://github.com/crabacus/the-open-source-drumkit/archive/refs/heads/master.zip" || true
           if [ -f drums.zip ]; then
             unzip -q -o drums.zip || true
@@ -74,8 +77,8 @@ jobs:
 
       - name: Compose Live Band & Melodic Singing
         env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
           SONG_MODE: ${{ github.event.inputs.mode }}
+          VOCAL_SOURCE: ${{ github.event.inputs.vocal_source }}
           USER_PROMPT: ${{ github.event.inputs.prompt }}
           USER_LYRICS: ${{ github.event.inputs.lyrics }}
           VOICE_GENDER: ${{ github.event.inputs.voice_gender }}
@@ -88,7 +91,6 @@ jobs:
           cat << 'EOF' > studio_engine.py
           import os, re, glob, random, asyncio, hashlib, subprocess
           import numpy as np
-          from scipy.io import wavfile
           from midiutil import MIDIFile
           from pydub import AudioSegment
           import edge_tts
@@ -96,6 +98,7 @@ jobs:
           import soundfile as sf
 
           mode = os.environ.get("SONG_MODE", "vocal").strip().lower()
+          vocal_source = os.environ.get("VOCAL_SOURCE", "default").strip().lower()
           prompt = os.environ.get("USER_PROMPT", "Live acoustic ballad").strip()
           lyrics = os.environ.get("USER_LYRICS", "").strip()
           gender = os.environ.get("VOICE_GENDER", "male").strip().lower()
@@ -105,12 +108,9 @@ jobs:
           duration = max(15, min(120, int(os.environ.get("USER_DURATION", "35"))))
           track_name = os.environ.get("TRACK_NAME", "LiveSong").strip()
 
-          seed = int(hashlib.sha256((prompt + genre + timbre).encode("utf-8")).hexdigest()[:8], 16)
+          seed = int(hashlib.sha256((prompt + genre + timbre + vocal_source).encode("utf-8")).hexdigest()[:8], 16)
           rng = random.Random(seed)
 
-          # Настройки живых инструментов (General MIDI номера программ из FluidR3_GM.sf2)
-          # 24=Nylon Guitar, 25=Steel Guitar, 27=Clean Electric Guitar, 30=Overdrive Guitar,
-          # 32=Acoustic Bass, 33=Finger Electric Bass, 0=Grand Piano, 48=Strings Ensemble, 81=Lead Synth
           genre_profiles = {
               "Acoustic Chanson": {"bpm": 90,  "root": 45, "guitar": 25, "bass": 32, "keys": 0,  "pad": 48, "rock": False},
               "Club Pop":         {"bpm": 120, "root": 48, "guitar": 27, "bass": 33, "keys": 4,  "pad": 89, "rock": False},
@@ -123,38 +123,50 @@ jobs:
           bpm = prof["bpm"]
           root = prof["root"]
 
-          # 1. Генерация мелодического пения (разбивка по строкам и посадка на ноты мелодии)
-          voice_map = {
-              ("ru", "male"):   "ru-RU-DmitryNeural",
-              ("ru", "female"): "ru-RU-SvetlanaNeural",
-              ("uk", "male"):   "uk-UA-OstapNeural",
-              ("uk", "female"): "uk-UA-PolinaNeural",
-              ("en", "male"):   "en-US-AndrewNeural",
-              ("en", "female"): "en-US-AvaNeural",
-          }
-          selected_voice = voice_map.get((lang, gender), "ru-RU-DmitryNeural")
-          pitch_base = {"bass": "-12Hz", "baritone": "-5Hz", "tenor": "+5Hz", "alto": "-3Hz", "soprano": "+9Hz", "whisper": "+0Hz"}.get(timbre, "+0Hz")
-          rate_base  = {"bass": "-10%",  "baritone": "-6%",  "tenor": "-2%",  "alto": "-5%",  "soprano": "+0%",  "whisper": "-12%"}.get(timbre, "-5%")
-
           vocal_track_path = "vocal_singing.wav"
           has_vocal = False
 
+          # Проверяем, загружен ли пользовательский голос в samples/user_vocal.*
+          user_vocal_candidates = glob.glob("samples/user_vocal.*")
+          if mode == "vocal" and vocal_source == "user_voice" and user_vocal_candidates:
+              src_vocal = user_vocal_candidates[0]
+              subprocess.run([
+                  "ffmpeg", "-y", "-i", src_vocal,
+                  "-ar", "44100", "-ac", "1", "user_clean.wav"
+              ], check=True)
+              # Добавляем 2 сек интро перед твоим исполнением
+              full_user = AudioSegment.silent(duration=2000) + AudioSegment.from_wav("user_clean.wav")
+              full_user.export(vocal_track_path, format="wav")
+              has_vocal = True
+              duration = max(duration, int(len(full_user) / 1000.0) + 4)
+
+          # Режим по умолчанию (синтез пения по тексту)
           async def synth_line(text_line, out_mp3):
+              voice_map = {
+                  ("ru", "male"):   "ru-RU-DmitryNeural",
+                  ("ru", "female"): "ru-RU-SvetlanaNeural",
+                  ("uk", "male"):   "uk-UA-OstapNeural",
+                  ("uk", "female"): "uk-UA-PolinaNeural",
+                  ("en", "male"):   "en-US-AndrewNeural",
+                  ("en", "female"): "en-US-AvaNeural",
+              }
+              selected_voice = voice_map.get((lang, gender), "ru-RU-DmitryNeural")
+              pitch_base = {"bass": "-12Hz", "baritone": "-5Hz", "tenor": "+5Hz", "alto": "-3Hz", "soprano": "+9Hz", "whisper": "+0Hz"}.get(timbre, "+0Hz")
+              rate_base  = {"bass": "-10%",  "baritone": "-6%",  "tenor": "-2%",  "alto": "-5%",  "soprano": "+0%",  "whisper": "-12%"}.get(timbre, "-5%")
               comm = edge_tts.Communicate(text_line, selected_voice, pitch=pitch_base, rate=rate_base)
               await comm.save(out_mp3)
 
-          if mode == "vocal" and lyrics:
+          if not has_vocal and mode == "vocal" and lyrics:
               raw_lines = [re.sub(r'\[.*?\]', '', l).strip() for l in lyrics.split('\n')]
               lines = [l for l in raw_lines if len(l) > 1]
               if lines:
-                  singing_full = AudioSegment.silent(duration=2200) # 2.2 сек интро
-                  melody_steps = [0, 2, 4, 5, 7, 5, 4, 2] # мелодическая кривая в полутонах
+                  singing_full = AudioSegment.silent(duration=2200)
+                  melody_steps = [0, 2, 4, 5, 7, 5, 4, 2]
                   for idx, line_txt in enumerate(lines):
                       tmp_mp3 = f"vline_{idx}.mp3"
                       tmp_wav = f"vline_{idx}.wav"
                       asyncio.run(synth_line(line_txt, tmp_mp3))
                       y, sr_v = librosa.load(tmp_mp3, sr=44100)
-                      # Разбиваем фразу на 2 половины и сдвигаем по высоте на интервалы мелодии (эффект распева)
                       mid = len(y) // 2
                       shift1 = melody_steps[(idx * 2) % len(melody_steps)] - 3
                       shift2 = melody_steps[(idx * 2 + 1) % len(melody_steps)] - 3
@@ -168,18 +180,16 @@ jobs:
                   has_vocal = True
                   duration = max(duration, int(len(singing_full) / 1000.0) + 4)
 
-          # 2. Создание многодорожечной живой аранжировки (MIDI -> FluidSynth с живыми сэмплами)
+          # Многодорожечная живая аранжировка через FluidSynth
           midi = MIDIFile(4)
           for trk in range(4):
               midi.addTempo(trk, 0, bpm)
 
-          # Назначаем живые инструменты на каналы
-          midi.addProgramChange(0, 0, 0, prof["guitar"]) # Дорожка 0: Гитара (перебор / бой / рифф)
-          midi.addProgramChange(1, 1, 0, prof["bass"])   # Дорожка 1: Живой бас
-          midi.addProgramChange(2, 2, 0, prof["keys"])   # Дорожка 2: Клавиши / Рояль
-          midi.addProgramChange(3, 3, 0, prof["pad"])    # Дорожка 3: Струнные / Подклад
+          midi.addProgramChange(0, 0, 0, prof["guitar"])
+          midi.addProgramChange(1, 1, 0, prof["bass"])
+          midi.addProgramChange(2, 2, 0, prof["keys"])
+          midi.addProgramChange(3, 3, 0, prof["pad"])
 
-          # Прогрессия аккордов (минор / поп-баллада)
           progressions = [
               [[0, 3, 7], [-4, 0, 3], [-2, 2, 5], [-5, -1, 2]],
               [[0, 3, 7], [-5, 0, 3], [-4, 0, 5], [-2, 2, 7]],
@@ -189,64 +199,54 @@ jobs:
 
           for beat in range(0, total_beats, 4):
               chord = prog[(beat // 4) % 4]
-              # Струнные / Пэд на весь такт
               for note in chord:
                   midi.addNote(3, 3, root + 12 + note, beat, 4.0, 52)
-              # Клавиши мягко на 1 и 3 долю
               for note in chord:
                   midi.addNote(2, 2, root + 24 + note, beat, 2.0, 64)
                   midi.addNote(2, 2, root + 24 + note, beat + 2.0, 2.0, 58)
-              # Живой бас (грув)
               midi.addNote(1, 1, root - 12 + chord[0], beat, 1.5, 92)
               midi.addNote(1, 1, root - 12 + chord[0], beat + 1.5, 1.0, 78)
               midi.addNote(1, 1, root - 12 + chord[2], beat + 2.5, 1.5, 86)
-              # Гитара: живой арпеджио-перебор или аккордовый бой
               pattern_notes = [chord[0], chord[1], chord[2], chord[1], chord[0] + 12, chord[2], chord[1], chord[0]]
               for step_i, p_note in enumerate(pattern_notes):
                   vel = 88 if step_i % 2 == 0 else 72
                   midi.addNote(0, 0, root + 12 + p_note, beat + step_i * 0.5, 0.5, vel)
 
-          # Живые ударные (Канал 9 по стандарту GM)
           for beat in range(total_beats):
-              # Бочка (36)
               if beat % 2 == 0 or prof["rock"]:
                   midi.addNote(0, 9, 36, beat, 0.5, 102)
-              # Рабочий барабан / Snare (38) на 2 и 4 долю
               if beat % 2 == 1:
                   midi.addNote(0, 9, 38, beat, 0.5, 96)
-              # Закрытый хэт (42) восьмыми
               midi.addNote(0, 9, 42, beat, 0.25, 74)
               midi.addNote(0, 9, 42, beat + 0.5, 0.25, 62)
 
           with open("band.mid", "wb") as f:
               midi.writeFile(f)
 
-          # Рендерим MIDI через FluidSynth с реальным SoundFont в WAV
           sf2_path = os.path.expanduser("~/.soundfonts/default.sf2")
           subprocess.run([
               "fluidsynth", "-ni", sf2_path, "band.mid", "-F", "band_live.wav", "-r", "44100"
           ], check=True)
 
-          # 3. Подмешиваем скачанные CC0 живые лупы/перкуссию или пользовательские лупы из samples/
           band_audio = AudioSegment.from_wav("band_live.wav")
-          user_loops = glob.glob("samples/*.wav") + glob.glob("samples/*.mp3")
+          # Подмешиваем прочие пользовательские лупы (кроме user_vocal.*)
+          user_loops = [
+              p for p in (glob.glob("samples/*.wav") + glob.glob("samples/*.mp3"))
+              if "user_vocal." not in os.path.basename(p)
+          ]
           if user_loops:
               loop_seg = AudioSegment.from_file(rng.choice(user_loops)) - 8
               while len(loop_seg) < len(band_audio):
                   loop_seg += loop_seg
               band_audio = band_audio.overlay(loop_seg[:len(band_audio)])
 
-          # 4. Сводим живую музыку с вокалом и делаем студийный мастеринг
           if has_vocal and os.path.exists(vocal_track_path):
-              vocal_seg = AudioSegment.from_wav(vocal_track_path)
-              # Пропускаем вокал через ревербератор и компрессор FFmpeg
               subprocess.run([
                   "ffmpeg", "-y", "-i", vocal_track_path,
                   "-af", "highpass=f=95,equalizer=f=3000:t=q:w=1.4:g=4,aecho=0.8:0.75:55|110:0.28|0.18,acompressor=threshold=-16dB:ratio=3:attack=10:release=120",
                   "vocal_fx.wav"
               ], check=True)
-              vocal_fx = AudioSegment.from_wav("vocal_fx.wav") + 3
-              # Слегка приглушаем аккомпанемент, чтобы живой голос был на переднем плане
+              vocal_fx = AudioSegment.from_wav("vocal_fx.wav") + 4
               final_mix = (band_audio - 3).overlay(vocal_fx)
           else:
               final_mix = band_audio
