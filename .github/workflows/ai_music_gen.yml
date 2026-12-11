@@ -10,10 +10,14 @@ on:
         description: 'Источник голоса (default или user_voice)'
         required: true
         default: 'default'
-      prompt:
-        description: 'Стиль музыки и настроение'
+      vocal_style:
+        description: 'Стиль исполнения (lyrical, energetic, bard, club, dramatic)'
         required: true
-        default: 'Live acoustic guitar, warm bass, emotional singing'
+        default: 'lyrical'
+      prompt:
+        description: 'Стиль музыки, настроение и инструменты'
+        required: true
+        default: 'Live acoustic and electric guitar, warm bass, piano, strings'
       lyrics:
         description: 'Текст песни (куплет, припев)'
         required: false
@@ -35,7 +39,7 @@ on:
         required: true
         default: 'Acoustic Chanson'
       duration:
-        description: 'Длительность (сек, например 30..300)'
+        description: 'Длительность (сек)'
         required: true
         default: '60'
       track_name:
@@ -55,7 +59,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.soundfonts
-          key: soundfonts-v2
+          key: soundfonts-v3
 
       - name: Install FluidSynth, FFmpeg & Audio Libraries
         run: |
@@ -80,10 +84,11 @@ jobs:
             fi
           ) || true
 
-      - name: Compose Dynamic Song & Vocal Arrangement
+      - name: Compose Dynamic Arrangement & Melodic Singing
         env:
           SONG_MODE: ${{ github.event.inputs.mode }}
           VOCAL_SOURCE: ${{ github.event.inputs.vocal_source }}
+          VOCAL_STYLE: ${{ github.event.inputs.vocal_style }}
           USER_PROMPT: ${{ github.event.inputs.prompt }}
           USER_LYRICS: ${{ github.event.inputs.lyrics }}
           VOICE_GENDER: ${{ github.event.inputs.voice_gender }}
@@ -121,76 +126,144 @@ jobs:
 
           mode = os.environ.get("SONG_MODE", "vocal").strip().lower()
           vocal_source = os.environ.get("VOCAL_SOURCE", "default").strip().lower()
-          prompt = os.environ.get("USER_PROMPT", "Live acoustic ballad").strip()
+          vocal_style = os.environ.get("VOCAL_STYLE", "lyrical").strip().lower()
+          prompt = os.environ.get("USER_PROMPT", "Live acoustic and electric guitar, warm bass, piano, strings").strip()
           lyrics = os.environ.get("USER_LYRICS", "").strip()
           gender = os.environ.get("VOICE_GENDER", "male").strip().lower()
           timbre = os.environ.get("VOICE_TIMBRE", "baritone").strip().lower()
           lang = os.environ.get("VOCAL_LANG", "ru").strip().lower()
           genre = os.environ.get("USER_GENRE", "Acoustic Chanson").strip()
-          duration = safe_int(os.environ.get("USER_DURATION", "60"), 60, 10, 600)
+          duration = safe_int(os.environ.get("USER_DURATION", "60"), 60, 15, 600)
           raw_name = os.environ.get("TRACK_NAME", "LiveSong").strip()
           track_name = re.sub(r"[^A-Za-z0-9_-]", "_", raw_name) or "LiveSong"
 
-          seed = int(hashlib.sha256((prompt + genre + timbre + vocal_source + lyrics[:40]).encode("utf-8")).hexdigest()[:8], 16)
+          seed = int(hashlib.sha256((prompt + lyrics + genre + timbre + vocal_style + vocal_source).encode("utf-8")).hexdigest()[:8], 16)
           rng = random.Random(seed)
 
+          # Расширенная инструментальная база (General MIDI программы FluidR3_GM.sf2)
+          # 0=Grand Piano, 4=Electric Piano, 24=Nylon Guitar, 25=Steel Guitar, 27=Clean Electric Guitar,
+          # 30=Overdrive Guitar, 32=Acoustic Bass, 33=Finger Bass, 38=Synth Bass 1, 48=Strings Ensemble,
+          # 56=Trumpet/Brass, 65=Alto Sax, 81=Saw Lead, 89=Warm Pad
           genre_profiles = {
-              "Acoustic Chanson": {"bpm": 92,  "root": 45, "guitar": 25, "bass": 32, "keys": 0,  "pad": 48, "rock": False},
-              "Club Pop":         {"bpm": 120, "root": 48, "guitar": 27, "bass": 33, "keys": 4,  "pad": 89, "rock": False},
-              "Slap House":       {"bpm": 124, "root": 43, "guitar": 27, "bass": 38, "keys": 81, "pad": 49, "rock": False},
-              "Dance EDM":        {"bpm": 128, "root": 41, "guitar": 28, "bass": 39, "keys": 80, "pad": 50, "rock": False},
-              "Action Rock":      {"bpm": 138, "root": 40, "guitar": 30, "bass": 34, "keys": 29, "pad": 48, "rock": True},
-              "Ambient Chill":    {"bpm": 82,  "root": 48, "guitar": 24, "bass": 32, "keys": 0,  "pad": 88, "rock": False},
+              "Acoustic Chanson": {
+                  "bpm": 92, "root": 45,
+                  "guitar_verse": 24, "guitar_chorus": 25,
+                  "bass_verse": 32, "bass_chorus": 33,
+                  "keys": 0, "lead": 65, "pad": 48, "heavy": False
+              },
+              "Club Pop": {
+                  "bpm": 122, "root": 48,
+                  "guitar_verse": 27, "guitar_chorus": 28,
+                  "bass_verse": 33, "bass_chorus": 38,
+                  "keys": 4, "lead": 81, "pad": 89, "heavy": True
+              },
+              "Slap House": {
+                  "bpm": 124, "root": 43,
+                  "guitar_verse": 27, "guitar_chorus": 30,
+                  "bass_verse": 36, "bass_chorus": 38,
+                  "keys": 4, "lead": 80, "pad": 49, "heavy": True
+              },
+              "Dance EDM": {
+                  "bpm": 128, "root": 41,
+                  "guitar_verse": 28, "guitar_chorus": 30,
+                  "bass_verse": 38, "bass_chorus": 39,
+                  "keys": 5, "lead": 81, "pad": 50, "heavy": True
+              },
+              "Action Rock": {
+                  "bpm": 138, "root": 40,
+                  "guitar_verse": 27, "guitar_chorus": 30,
+                  "bass_verse": 33, "bass_chorus": 34,
+                  "keys": 0, "lead": 29, "pad": 48, "heavy": True
+              },
+              "Ambient Chill": {
+                  "bpm": 82, "root": 48,
+                  "guitar_verse": 24, "guitar_chorus": 24,
+                  "bass_verse": 32, "bass_chorus": 32,
+                  "keys": 4, "lead": 65, "pad": 88, "heavy": False
+              },
           }
           prof = genre_profiles.get(genre, genre_profiles["Acoustic Chanson"])
-          bpm = prof["bpm"]
+
+          # Стили исполнения влияют на мелодическую линию, вибрато, темп и подачу голоса
+          style_cfg = {
+              "lyrical":  {"rate_adj": -4,  "pitch_adj": 0.0,  "vib_depth": 0.14, "melody_curve": [0, 2, 4, 7, 5, 4, 2, 0],   "tempo_mult": 0.98, "vocal_gain": 4.5},
+              "energetic":{"rate_adj": +4,  "pitch_adj": +1.2, "vib_depth": 0.18, "melody_curve": [0, 4, 7, 12, 9, 7, 5, 7],  "tempo_mult": 1.03, "vocal_gain": 5.5},
+              "bard":     {"rate_adj": -8,  "pitch_adj": -0.8, "vib_depth": 0.10, "melody_curve": [0, 2, 3, 5, 7, 5, 3, 2],    "tempo_mult": 0.95, "vocal_gain": 4.0},
+              "club":     {"rate_adj": +2,  "pitch_adj": +0.6, "vib_depth": 0.12, "melody_curve": [0, 3, 7, 10, 7, 5, 3, 2],   "tempo_mult": 1.02, "vocal_gain": 5.0},
+              "dramatic": {"rate_adj": -6,  "pitch_adj": +0.5, "vib_depth": 0.22, "melody_curve": [0, 5, 7, 8, 7, 5, 3, 2],    "tempo_mult": 0.97, "vocal_gain": 5.5},
+          }.get(vocal_style, {
+              "rate_adj": -4, "pitch_adj": 0.0, "vib_depth": 0.14, "melody_curve": [0, 2, 4, 7, 5, 4, 2, 0], "tempo_mult": 1.0, "vocal_gain": 4.5
+          })
+
+          bpm = max(70, min(160, int(prof["bpm"] * style_cfg["tempo_mult"])))
           root = prof["root"]
 
-          vocal_track_path = "vocal_arranged.wav"
+          # Функция превращения аудиофрагмента в мелодическое пение (квантование по ступеням + вибрато)
+          def sing_audio_array(y, sr_a, base_semitones, phrase_idx, is_chorus):
+              if y is None or len(y) < 500:
+                  return y
+              # Режем фразу на 4 музыкальных слога/доли, чтобы каждый слог пел свою ноту мелодии
+              parts = np.array_split(y, 4)
+              curve = style_cfg["melody_curve"]
+              out_parts = []
+              for i, part in enumerate(parts):
+                  if len(part) < 200:
+                      out_parts.append(part)
+                      continue
+                  deg = curve[(phrase_idx * 3 + i + (2 if is_chorus else 0)) % len(curve)]
+                  note_shift = base_semitones + (deg * 0.55) + style_cfg["pitch_adj"]
+                  # Добавляем лёгкое вибрато через синусоиду на длинных фрагментах
+                  t_p = np.arange(len(part), dtype=np.float64) / sr_a
+                  vib = np.sin(2.0 * np.pi * 5.2 * t_p) * style_cfg["vib_depth"]
+                  # Применяем pitch_shift с плавным вибрато (средний сдвиг + микромодуляция)
+                  eff_shift = float(note_shift + np.mean(vib))
+                  try:
+                      sung_p = librosa.effects.pitch_shift(part.astype(np.float64), sr=sr_a, n_steps=eff_shift)
+                      out_parts.append(sung_p)
+                  except Exception:
+                      out_parts.append(part.astype(np.float64))
+              return np.concatenate(out_parts)
+
+          vocal_track_path = "vocal_singing.wav"
           has_vocal = False
 
-          # 1. Работа с твоим голосом: не просто накладываем сырую запись, а строим вокальную партию с эхом/ответами
+          # Базовая высота тона по полу и тембру
+          gender_base_semi = {"male": -2.0, "female": +4.0}.get(gender, 0.0)
+          timbre_semi = {"bass": -3.5, "baritone": -1.5, "tenor": +1.5, "alto": -1.0, "soprano": +3.0, "whisper": -0.5}.get(timbre, 0.0)
+          base_semi = gender_base_semi + timbre_semi
+
+          # Вариант А: Твой записанный/загруженный голос превращается в мелодическую вокальную партию
           user_vocal_candidates = glob.glob("samples/user_vocal.*")
           if mode == "vocal" and vocal_source == "user_voice" and user_vocal_candidates:
               src_vocal = user_vocal_candidates[0]
               ok = run_cmd([
                   "ffmpeg", "-y", "-i", src_vocal,
-                  "-af", "highpass=f=110,lowpass=f=10500,acompressor=threshold=-18dB:ratio=3:attack=8:release=140",
+                  "-af", "highpass=f=110,lowpass=f=9500,afftdn=nf=-20",
                   "-ar", "44100", "-ac", "1", "user_clean.wav"
               ], check=True)
-              if ok and os.path.exists("user_clean.wav") and os.path.getsize("user_clean.wav") > 1000:
+              if ok and os.path.exists("user_clean.wav"):
                   try:
                       y_u, sr_u = librosa.load("user_clean.wav", sr=44100, mono=True)
-                      # Режем запись на активные фразы (убираем долгую тишину)
-                      intervals = librosa.effects.split(y_u, top_db=28)
-                      built = AudioSegment.silent(duration=1500)
-                      beat_ms = int(60000.0 / bpm)
-                      if len(intervals) > 0:
-                          for idx, (s_i, e_i) in enumerate(intervals):
-                              chunk = y_u[s_i:e_i]
-                              if len(chunk) < int(0.25 * sr_u):
-                                  continue
-                              # Лёгкая мелодическая окраска под секцию (куплет/припев)
-                              step_shift = ((idx % 4) - 1.5) * 0.5
-                              shifted = librosa.effects.pitch_shift(chunk, sr=sr_u, n_steps=step_shift)
-                              tmp_w = f"uchunk_{idx}.wav"
-                              sf.write(tmp_w, shifted, sr_u)
-                              seg = AudioSegment.from_wav(tmp_w)
-                              # Добавляем тихий эхо-отклик на полтакта вперёд для глубины
-                              echo_seg = (seg - 10).fade_in(60).fade_out(220)
-                              built += seg
-                              built = built.overlay(echo_seg, position=max(0, len(built) - int(beat_ms * 0.5)))
-                              built += AudioSegment.silent(duration=max(180, beat_ms // 2))
-                      else:
-                          built += AudioSegment.from_wav("user_clean.wav")
-
-                      built.export(vocal_track_path, format="wav")
-                      has_vocal = True
-                      duration = max(duration, int(len(built) / 1000.0) + 4)
+                      # Разбиваем твой голос на куплеты/фразы и пропеваем мелодическую линию
+                      chunks = np.array_split(y_u, 4)
+                      singing_full = AudioSegment.silent(duration=2000)
+                      for idx_c, ch in enumerate(chunks):
+                          if len(ch) < 400:
+                              continue
+                          is_ch = (idx_c % 2 == 1)
+                          sung_ch = sing_audio_array(ch, sr_u, base_semi, idx_c, is_ch)
+                          ch_wav = f"uchunk_{idx_c}.wav"
+                          sf.write(ch_wav, np.clip(sung_ch, -0.98, 0.98), sr_u)
+                          seg = AudioSegment.from_wav(ch_wav)
+                          singing_full += seg + AudioSegment.silent(duration=350)
+                      if len(singing_full) > 2500:
+                          singing_full.export(vocal_track_path, format="wav")
+                          has_vocal = True
+                          duration = max(duration, int(len(singing_full) / 1000.0) + 4)
                   except Exception as e:
-                      print("User vocal arrangement err:", e)
+                      print("User vocal singing err:", e)
 
-          # 2. Режим по умолчанию (фразы с плавной огибающей и мелодическим движением)
+          # Вариант Б: Мелодическое пение по тексту через нейросетевой голос + послоговый питч-движок
           async def synth_phrase(text_line, out_mp3):
               voice_map = {
                   ("ru", "male"):   "ru-RU-DmitryNeural",
@@ -201,15 +274,18 @@ jobs:
                   ("en", "female"): "en-US-AvaNeural",
               }
               selected_voice = voice_map.get((lang, gender), "ru-RU-DmitryNeural")
-              pitch_base = {"bass": "-12Hz", "baritone": "-5Hz", "tenor": "+5Hz", "alto": "-3Hz", "soprano": "+9Hz", "whisper": "+0Hz"}.get(timbre, "+0Hz")
-              rate_base  = {"bass": "-12%",  "baritone": "-8%",  "tenor": "-4%",  "alto": "-6%",  "soprano": "-2%",  "whisper": "-14%"}.get(timbre, "-6%")
+              pitch_hz = {"bass": "-12Hz", "baritone": "-5Hz", "tenor": "+5Hz", "alto": "-3Hz", "soprano": "+9Hz", "whisper": "+0Hz"}.get(timbre, "+0Hz")
+              rate_pct = max(-25, min(20, -6 + style_cfg["rate_adj"]))
+              rate_str = f"{rate_pct:+d}%"
+
               for attempt in range(3):
                   try:
-                      comm = edge_tts.Communicate(text_line, selected_voice, pitch=pitch_base, rate=rate_base)
+                      comm = edge_tts.Communicate(text_line, selected_voice, pitch=pitch_hz, rate=rate_str)
                       await asyncio.wait_for(comm.save(out_mp3), timeout=25)
                       if os.path.exists(out_mp3) and os.path.getsize(out_mp3) > 500:
                           return True
-                  except Exception:
+                  except Exception as e:
+                      print(f"TTS attempt {attempt+1} err:", e)
                       await asyncio.sleep(1.2)
               return False
 
@@ -217,130 +293,152 @@ jobs:
               raw_lines = [re.sub(r"\[.*?\]", "", l).strip() for l in lyrics.split("\n")]
               lines = [l for l in raw_lines if len(l) > 1]
               if lines:
-                  singing_full = AudioSegment.silent(duration=1800)
-                  # Плавная мелодическая дуга по строкам
-                  contour = [0.0, 1.0, 2.0, 1.2, 2.5, 1.5, 0.5, -0.5]
+                  singing_full = AudioSegment.silent(duration=2200)
                   added = 0
                   for idx, line_txt in enumerate(lines):
                       tmp_mp3 = f"pline_{idx}.mp3"
                       tmp_wav = f"pline_{idx}.wav"
-                      if not asyncio.run(synth_phrase(line_txt[:220], tmp_mp3)):
+                      if not asyncio.run(synth_phrase(line_txt[:200], tmp_mp3)):
                           continue
                       try:
-                          y, sr_v = librosa.load(tmp_mp3, sr=44100, mono=True)
-                          if len(y) > 500:
-                              shift_n = contour[idx % len(contour)]
-                              y_mod = librosa.effects.pitch_shift(y, sr=sr_v, n_steps=shift_n)
-                              # Мягкий вход и выход фразы, чтобы не звучало рублено как диктор
-                              fade_n = min(len(y_mod) // 6, int(0.12 * sr_v))
-                              if fade_n > 10:
-                                  y_mod[:fade_n] *= np.linspace(0.0, 1.0, fade_n)
-                                  y_mod[-fade_n:] *= np.linspace(1.0, 0.0, fade_n)
-                              sf.write(tmp_wav, y_mod, sr_v)
-                              seg = AudioSegment.from_wav(tmp_wav)
-                              singing_full += seg + AudioSegment.silent(duration=350)
-                              added += 1
-                      except Exception:
-                          try:
-                              singing_full += AudioSegment.from_file(tmp_mp3) + AudioSegment.silent(duration=350)
-                              added += 1
-                          except Exception:
-                              pass
+                          y_l, sr_l = librosa.load(tmp_mp3, sr=44100, mono=True)
+                          is_ch = ((idx // 4) % 2 == 1)
+                          y_sung = sing_audio_array(y_l, sr_l, base_semi * 0.4, idx, is_ch)
+                          sf.write(tmp_wav, np.clip(y_sung, -0.98, 0.98), sr_l)
+                          seg = AudioSegment.from_wav(tmp_wav)
+                          singing_full += seg + AudioSegment.silent(duration=350)
+                          added += 1
+                      except Exception as e:
+                          print("Phrase sing err:", e)
                   if added > 0:
                       singing_full.export(vocal_track_path, format="wav")
                       has_vocal = True
                       duration = max(duration, int(len(singing_full) / 1000.0) + 4)
 
-          # 3. Развивающаяся многосекционная аранжировка (Куплет -> Припев -> Развитие -> Финал)
-          midi = MIDIFile(4)
-          for trk in range(4):
-              midi.addTempo(trk, 0, bpm)
+          # Разнообразная аранжировка по частям песни (не зацикленный луп!)
+          # 6 каналов MIDI: 0=Гитара, 1=Бас, 2=Клавиши/Рояль, 3=Струнные/Пэд, 4=Лид/Соло, 9=Ударные
+          midi = MIDIFile(10)
+          for ch_i in range(10):
+              midi.addTempo(ch_i, 0, bpm)
 
-          midi.addProgramChange(0, 0, 0, prof["guitar"])
-          midi.addProgramChange(1, 1, 0, prof["bass"])
-          midi.addProgramChange(2, 2, 0, prof["keys"])
-          midi.addProgramChange(3, 3, 0, prof["pad"])
-
-          # Разные аккордовые круги для куплета и припева
-          verse_prog = [
-              [0, 3, 7],
-              [-4, 0, 3],
-              [-2, 2, 5],
-              [-5, -1, 2]
-          ]
-          chorus_prog = [
-              [-5, 0, 4],
-              [0, 3, 7],
-              [-2, 2, 7],
-              [-4, 0, 5]
-          ]
-          if rng.random() > 0.5:
-              verse_prog.reverse()
+          # Разные прогрессии для куплета, припева и бриджа/второй половины
+          prog_verse = [[0, 3, 7], [-4, 0, 3], [-2, 2, 5], [-5, -1, 2]]
+          prog_chorus = [[0, 3, 7], [-5, 0, 3], [3, 7, 10], [-2, 2, 7]]
+          prog_bridge = [[-5, -1, 2], [-4, 0, 3], [-7, 0, 3], [-2, 5, 8]]
 
           total_beats = int((duration * bpm) / 60.0) + 4
-          bars_total = max(4, total_beats // 4)
+          total_bars = max(4, total_beats // 4)
 
-          for bar in range(bars_total):
-              beat = bar * 4
-              # Каждые 4 такта — смена секции (куплет / припев)
-              is_chorus = ((bar // 4) % 2) == 1
-              prog = chorus_prog if is_chorus else verse_prog
+          for bar in range(total_bars):
+              b_start = bar * 4.0
+              # Определяем секцию трека по прогрессу
+              progress = bar / float(total_bars)
+              if bar < 2:
+                  section = "intro"
+                  prog = prog_verse
+              elif progress < 0.35:
+                  section = "verse1"
+                  prog = prog_verse
+              elif progress < 0.60:
+                  section = "chorus1"
+                  prog = prog_chorus
+              elif progress < 0.75:
+                  section = "bridge"
+                  prog = prog_bridge
+              else:
+                  section = "chorus2"
+                  prog = prog_chorus
+
               chord = prog[bar % 4]
-              # Лёгкая модуляция на второй половине длинного трека
-              sec_shift = 2 if (bar > bars_total // 2 and is_chorus) else 0
+              is_heavy_sec = section in ("chorus1", "chorus2") or (section == "bridge" and prof["heavy"])
 
-              # Пэд/струнные: в припеве выше и плотнее
-              pad_vel = 74 if is_chorus else 44
+              # Меняем инструменты в припевах и куплетах для живой динамики
+              g_prog = prof["guitar_chorus"] if is_heavy_sec else prof["guitar_verse"]
+              b_prog = prof["bass_chorus"] if is_heavy_sec else prof["bass_verse"]
+              midi.addProgramChange(0, 0, b_start, g_prog)
+              midi.addProgramChange(1, 1, b_start, b_prog)
+              midi.addProgramChange(2, 2, b_start, prof["keys"])
+              midi.addProgramChange(3, 3, b_start, prof["pad"])
+              midi.addProgramChange(4, 4, b_start, prof["lead"])
+
+              # 3. Струнные / Пэд (нарастают в припеве)
+              pad_vel = 76 if is_heavy_sec else (38 if section == "intro" else 52)
               for note in chord:
-                  midi.addNote(3, 3, max(24, min(108, root + 12 + sec_shift + note)), beat, 4.0, pad_vel)
+                  midi.addNote(3, 3, max(24, min(108, root + 12 + note)), b_start, 4.0, pad_vel)
 
-              # Клавиши/рояль: разные рисунки в куплете и припеве
-              if is_chorus:
-                  for k_step in range(4):
-                      n_pick = chord[k_step % len(chord)]
-                      midi.addNote(2, 2, max(24, min(108, root + 24 + sec_shift + n_pick)), beat + k_step * 1.0, 0.9, 78)
+              # 2. Клавиши / Рояль (меняют ритм от такта к такту)
+              key_vel = 84 if is_heavy_sec else 58
+              if bar % 2 == 0:
+                  for note in chord:
+                      midi.addNote(2, 2, max(24, min(108, root + 24 + note)), b_start, 1.5, key_vel)
+                      midi.addNote(2, 2, max(24, min(108, root + 24 + note)), b_start + 2.0, 1.5, max(40, key_vel - 10))
               else:
-                  for note in chord[:2]:
-                      midi.addNote(2, 2, max(24, min(108, root + 24 + sec_shift + note)), beat, 2.0, 55)
-                      midi.addNote(2, 2, max(24, min(108, root + 24 + sec_shift + note)), beat + 2.5, 1.5, 50)
+                  for idx_n, note in enumerate(chord):
+                      midi.addNote(2, 2, max(24, min(108, root + 24 + note)), b_start + idx_n * 1.0, 1.0, key_vel)
+                  midi.addNote(2, 2, max(24, min(108, root + 36 + chord[0])), b_start + 3.0, 1.0, key_vel)
 
-              # Бас: шагающий в куплете, качающий в припеве
-              b_root = max(24, min(108, root - 12 + sec_shift + chord[0]))
-              b_fifth = max(24, min(108, root - 12 + sec_shift + chord[2]))
-              if is_chorus:
-                  midi.addNote(1, 1, b_root, beat, 1.0, 102)
-                  midi.addNote(1, 1, b_root, beat + 1.0, 1.0, 88)
-                  midi.addNote(1, 1, b_fifth, beat + 2.0, 1.0, 96)
-                  midi.addNote(1, 1, b_root, beat + 3.0, 1.0, 86)
+              # 1. Бас-партия (развивается от ровных нот в куплете к синкопам и октавам в припеве)
+              bass_vel = 104 if is_heavy_sec else 76
+              if section == "intro":
+                  midi.addNote(1, 1, max(24, min(108, root - 12 + chord[0])), b_start, 4.0, bass_vel - 10)
+              elif is_heavy_sec:
+                  for sub_i, off_d in enumerate([0.0, 0.75, 1.5, 2.25, 3.0, 3.5]):
+                      n_pick = chord[0] if sub_i % 2 == 0 else (chord[2] + (12 if sub_i == 4 else 0))
+                      midi.addNote(1, 1, max(24, min(108, root - 12 + n_pick)), b_start + off_d, 0.5, bass_vel)
               else:
-                  midi.addNote(1, 1, b_root, beat, 2.0, 82)
-                  midi.addNote(1, 1, b_fifth, beat + 2.0, 2.0, 76)
+                  midi.addNote(1, 1, max(24, min(108, root - 12 + chord[0])), b_start, 2.0, bass_vel)
+                  midi.addNote(1, 1, max(24, min(108, root - 12 + chord[1])), b_start + 2.0, 2.0, bass_vel - 8)
 
-              # Гитара: перебор в куплете, аккордовый грув в припеве
-              if is_chorus:
-                  g_notes = [chord[0], chord[1], chord[2], chord[1], chord[0] + 12, chord[2], chord[1], chord[2]]
-              else:
-                  g_notes = [chord[0], chord[1], chord[2], chord[1], chord[0], chord[2], chord[1], chord[0]]
-              for idx_g, gn in enumerate(g_notes):
-                  vel_g = (92 if is_chorus else 70) if idx_g % 2 == 0 else (76 if is_chorus else 56)
-                  midi.addNote(0, 0, max(24, min(108, root + 12 + sec_shift + gn)), beat + idx_g * 0.5, 0.45, vel_g)
+              # 0. Гитара (арпеджио в куплете / плотный бой или рифф в припеве)
+              if section != "intro":
+                  if is_heavy_sec:
+                      strum_steps = [0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5]
+                      for s_i, st in enumerate(strum_steps):
+                          n_g = chord[s_i % len(chord)] + (12 if s_i % 4 == 0 else 0)
+                          vel_g = 96 if s_i % 2 == 0 else 74
+                          midi.addNote(0, 0, max(24, min(108, root + 12 + n_g)), b_start + st, 0.45, vel_g)
+                  else:
+                      arp_notes = [chord[0], chord[1], chord[2], chord[1], chord[2], chord[0] + 12, chord[1], chord[2]]
+                      for s_i, n_g in enumerate(arp_notes):
+                          midi.addNote(0, 0, max(24, min(108, root + 12 + n_g)), b_start + s_i * 0.5, 0.5, 76)
 
-              # Ударные с брейком/филлом в конце каждого 4-го такта
-              is_fill_bar = ((bar + 1) % 4 == 0)
-              for b_off in range(4):
-                  cur_b = beat + b_off
-                  if prof["rock"] or is_chorus or b_off in (0, 2):
-                      midi.addNote(0, 9, 36, cur_b, 0.5, 106 if is_chorus else 84)
-                  if b_off in (1, 3):
-                      midi.addNote(0, 9, 38, cur_b, 0.5, 98 if is_chorus else 78)
-                  # Хэты / тарелки
-                  h_vel = 82 if is_chorus else 60
-                  midi.addNote(0, 9, 42, cur_b, 0.25, h_vel)
-                  midi.addNote(0, 9, 42, cur_b + 0.5, 0.25, int(h_vel * 0.8))
-                  if is_fill_bar and b_off == 3:
-                      # Барабанный переход (том/снэйр) перед сменой секции
-                      midi.addNote(0, 9, 45, cur_b + 0.25, 0.25, 92)
-                      midi.addNote(0, 9, 38, cur_b + 0.75, 0.25, 100)
+              # 4. Мелодический лид / соло-фразы в припевах и инструментальных местах
+              if (not has_vocal or section in ("chorus1", "chorus2", "bridge")) and rng.random() > 0.25:
+                  lead_motif = [chord[2] + 12, chord[1] + 12, chord[2] + 12, chord[0] + 24]
+                  for m_i, m_n in enumerate(lead_motif):
+                      if rng.random() > 0.2:
+                          midi.addNote(4, 4, max(36, min(108, root + 12 + m_n)), b_start + m_i * 1.0, 0.85, 78 if has_vocal else 92)
+
+              # 9. Живые ударные (разная плотность по секциям + крэш на входе в припев)
+              if section in ("chorus1", "chorus2") and bar % 4 == 0:
+                  midi.addNote(9, 9, 49, b_start, 1.5, 95) # Crash cymbal на 1 доле припева
+
+              for b_offset in range(4):
+                  cur_b = b_start + b_offset
+                  if section == "intro":
+                      if b_offset % 2 == 0:
+                          midi.addNote(9, 9, 42, cur_b, 0.4, 55)
+                  else:
+                      # Бочка (36)
+                      if is_heavy_sec:
+                          midi.addNote(9, 9, 36, cur_b, 0.4, 108)
+                          if b_offset == 2 and prof["heavy"]:
+                              midi.addNote(9, 9, 36, cur_b + 0.5, 0.3, 92)
+                      else:
+                          if b_offset in (0, 2):
+                              midi.addNote(9, 9, 36, cur_b, 0.4, 92)
+                          elif b_offset == 3 and rng.random() > 0.5:
+                              midi.addNote(9, 9, 36, cur_b + 0.5, 0.3, 76)
+
+                      # Рабочий барабан (38) на 2 и 4 долю
+                      if b_offset in (1, 3):
+                          midi.addNote(9, 9, 38, cur_b, 0.4, 102 if is_heavy_sec else 84)
+
+                      # Хэты (42 закрытый / 46 открытый)
+                      hat_vel = 84 if is_heavy_sec else 66
+                      midi.addNote(9, 9, 42, cur_b, 0.25, hat_vel)
+                      if is_heavy_sec or b_offset in (1, 3):
+                          midi.addNote(9, 9, 46 if (is_heavy_sec and b_offset == 3) else 42, cur_b + 0.5, 0.25, max(45, hat_vel - 14))
 
           with open("band.mid", "wb") as f:
               midi.writeFile(f)
@@ -357,37 +455,38 @@ jobs:
           else:
               band_audio = AudioSegment.silent(duration=duration * 1000, frame_rate=44100)
 
-          # Подмешиваем скачанные перкуссионные сэмплы или лупы из samples/ (кроме user_vocal.*)
+          # Подмешиваем внешние/пользовательские сэмплы (например, открытые ударные из auto_samples или samples/)
           extra_samples = [
-              p for p in (glob.glob("samples/*.wav") + glob.glob("samples/*.mp3") + glob.glob("auto_samples/**/*.wav", recursive=True))
+              p for p in (glob.glob("samples/*.wav") + glob.glob("samples/*.mp3"))
               if "user_vocal." not in os.path.basename(p)
           ]
+          if not extra_samples:
+              extra_samples = glob.glob("auto_samples/**/*.wav", recursive=True)[:12]
           if extra_samples:
               try:
-                  pick_s = rng.choice(extra_samples)
-                  s_seg = AudioSegment.from_file(pick_s) - 12
-                  if len(s_seg) > 100:
-                      # Ставим акценты каждые 8 тактов, чтобы не зацикливать монотонно
-                      step_ms = max(2000, int((60000.0 / bpm) * 16))
-                      for pos in range(1000, len(band_audio) - 500, step_ms):
-                          band_audio = band_audio.overlay(s_seg[:min(len(s_seg), 2500)], position=pos)
+                  sample_seg = AudioSegment.from_file(rng.choice(extra_samples)) - 10
+                  if len(sample_seg) > 200:
+                      pos_ms = 2000
+                      step_ms = max(4000, int((60.0 / bpm) * 4 * 1000))
+                      while pos_ms + len(sample_seg) < len(band_audio):
+                          band_audio = band_audio.overlay(sample_seg, position=pos_ms)
+                          pos_ms += step_ms
               except Exception as e:
-                  print("Sample accent err:", e)
+                  print("Sample overlay err:", e)
 
-          # 4. Сведение: вокал как главный элемент микса
+          # Сведение вокальной партии (с реверберацией, дабл-эффектом и компрессией)
           if has_vocal and os.path.exists(vocal_track_path):
               ok_fx = run_cmd([
                   "ffmpeg", "-y", "-i", vocal_track_path,
-                  "-af", "highpass=f=100,equalizer=f=2800:t=q:w=1.5:g=4.5,aecho=0.8:0.72:65|130:0.22|0.12,acompressor=threshold=-16dB:ratio=3:attack=10:release=120",
+                  "-af", "highpass=f=100,equalizer=f=2800:t=q:w=1.5:g=4.5,aecho=0.82:0.78:60|120:0.30|0.18,acompressor=threshold=-15dB:ratio=3.2:attack=10:release=130",
                   "vocal_fx.wav"
               ], check=True)
               vocal_src_fx = "vocal_fx.wav" if (ok_fx and os.path.exists("vocal_fx.wav")) else vocal_track_path
               try:
-                  vocal_fx = AudioSegment.from_wav(vocal_src_fx) + 5
+                  vocal_fx = AudioSegment.from_wav(vocal_src_fx) + float(style_cfg["vocal_gain"])
                   if len(vocal_fx) > len(band_audio):
                       band_audio = band_audio + AudioSegment.silent(duration=len(vocal_fx) - len(band_audio) + 1500)
-                  # Инструменты делаем чуть тише (-5 dB), чтобы голос звучал ведущим
-                  final_mix = (band_audio - 5).overlay(vocal_fx)
+                  final_mix = (band_audio - 3.5).overlay(vocal_fx)
               except Exception:
                   final_mix = band_audio
           else:
