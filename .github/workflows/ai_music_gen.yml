@@ -2,22 +2,42 @@ name: AI Music Generator
 on:
   workflow_dispatch:
     inputs:
-      prompt:
-        description: 'Текстовый промпт / описание трека'
+      mode:
+        description: 'Режим (vocal или instrumental)'
         required: true
-        default: 'Energetic night drive melody'
+        default: 'vocal'
+      prompt:
+        description: 'Стиль музыки и настроение'
+        required: true
+        default: 'Modern Slap House, deep bass, atmospheric synth'
+      lyrics:
+        description: 'Текст песни (куплет, припев)'
+        required: false
+        default: ''
+      voice_gender:
+        description: 'Пол голоса (male или female)'
+        required: true
+        default: 'male'
+      voice_timbre:
+        description: 'Тембр и подача (baritone, tenor, bass, soprano, alto, whisper)'
+        required: true
+        default: 'baritone'
+      language:
+        description: 'Язык вокала (ru, uk, en)'
+        required: true
+        default: 'ru'
       genre:
-        description: 'Жанр музыки'
+        description: 'Жанр'
         required: true
         default: 'Slap House'
       duration:
         description: 'Длительность (сек)'
         required: true
-        default: '20'
+        default: '30'
       track_name:
         description: 'Имя файла'
         required: true
-        default: 'AI_Track'
+        default: 'AI_Song'
 
 jobs:
   compose:
@@ -26,145 +46,231 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Python & FFmpeg
+      - name: Setup Audio & Neural TTS Engine
         run: |
           sudo apt-get update && sudo apt-get install -y ffmpeg
-          pip install numpy scipy requests
+          pip install numpy scipy requests edge-tts
 
-      - name: Generate Music from Prompt & Genre
+      - name: Generate Song with Vocals & Music
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          SONG_MODE: ${{ github.event.inputs.mode }}
           USER_PROMPT: ${{ github.event.inputs.prompt }}
+          USER_LYRICS: ${{ github.event.inputs.lyrics }}
+          VOICE_GENDER: ${{ github.event.inputs.voice_gender }}
+          VOICE_TIMBRE: ${{ github.event.inputs.voice_timbre }}
+          VOCAL_LANG: ${{ github.event.inputs.language }}
           USER_GENRE: ${{ github.event.inputs.genre }}
           USER_DURATION: ${{ github.event.inputs.duration }}
           TRACK_NAME: ${{ github.event.inputs.track_name }}
         run: |
-          cat << 'EOF' > compose.py
-          import os, hashlib, requests, numpy as np
+          cat << 'EOF' > compose_song.py
+          import os, re, asyncio, hashlib, subprocess, requests
+          import numpy as np
           from scipy.io import wavfile
+          import edge_tts
 
-          prompt = os.environ.get("USER_PROMPT", "Night city drive")
-          genre = os.environ.get("USER_GENRE", "Slap House")
-          duration = max(5, min(60, int(os.environ.get("USER_DURATION", "20"))))
-          track_name = os.environ.get("TRACK_NAME", "AI_Track")
+          mode = os.environ.get("SONG_MODE", "vocal").strip().lower()
+          prompt = os.environ.get("USER_PROMPT", "Night drive electronic").strip()
+          lyrics = os.environ.get("USER_LYRICS", "").strip()
+          gender = os.environ.get("VOICE_GENDER", "male").strip().lower()
+          timbre = os.environ.get("VOICE_TIMBRE", "baritone").strip().lower()
+          lang = os.environ.get("VOCAL_LANG", "ru").strip().lower()
+          genre = os.environ.get("USER_GENRE", "Slap House").strip()
+          duration = max(10, min(90, int(os.environ.get("USER_DURATION", "30"))))
+          track_name = os.environ.get("TRACK_NAME", "AI_Song").strip()
           hf_token = os.environ.get("HF_TOKEN", "").strip()
 
-          full_prompt = f"{genre} track, {prompt}, high quality studio production, rich bass, clear melody"
-          raw_wav = f"{track_name}_raw.wav"
+          # 1. Выбор нейросетевого голоса и настройка тембра
+          voice_map = {
+              ("ru", "male"):   "ru-RU-DmitryNeural",
+              ("ru", "female"): "ru-RU-SvetlanaNeural",
+              ("uk", "male"):   "uk-UA-OstapNeural",
+              ("uk", "female"): "uk-UA-PolinaNeural",
+              ("en", "male"):   "en-US-AndrewNeural",
+              ("en", "female"): "en-US-AvaNeural",
+          }
+          selected_voice = voice_map.get((lang, gender), "ru-RU-DmitryNeural")
 
-          # Попытка №1: Нейросеть MusicGen через Hugging Face Inference API (если добавлен HF_TOKEN)
-          generated_by_ai = False
-          if hf_token:
-              try:
-                  api_url = "https://api-inference.huggingface.co/models/facebook/musicgen-small"
-                  headers = {"Authorization": f"Bearer {hf_token}"}
-                  resp = requests.post(api_url, headers=headers, json={"inputs": full_prompt}, timeout=90)
-                  if resp.status_code == 200 and len(resp.content) > 10000:
-                      with open(raw_wav, "wb") as f:
-                          f.write(resp.content)
-                      generated_by_ai = True
-                      print("Generated via MusicGen Neural API")
-              except Exception as e:
-                  print("HF API fallback to procedural synth:", e)
+          pitch_map = {
+              "bass": "-14Hz",
+              "baritone": "-6Hz",
+              "tenor": "+6Hz",
+              "alto": "-4Hz",
+              "soprano": "+10Hz",
+              "whisper": "+2Hz"
+          }
+          rate_map = {
+              "bass": "-8%",
+              "baritone": "-3%",
+              "tenor": "+2%",
+              "alto": "-2%",
+              "soprano": "+4%",
+              "whisper": "-10%"
+          }
+          pitch_val = pitch_map.get(timbre, "+0Hz")
+          rate_val = rate_map.get(timbre, "+0%")
 
-          # Попытка №2: Автономный жанровый синтезатор на сервере GitHub (работает всегда без ключей)
-          if not generated_by_ai:
-              sr = 44100
-              seed = int(hashlib.sha256((prompt + genre).encode("utf-8")).hexdigest()[:8], 16)
-              rng = np.random.default_rng(seed)
+          vocal_raw_mp3 = "vocal_raw.mp3"
+          vocal_proc_wav = "vocal_proc.wav"
+          has_vocal = False
 
-              genre_cfg = {
-                  "Slap House":        {"bpm": 124, "root": 55.0,  "scale": [0, 3, 5, 7, 10], "kick": True,  "dist": 2.2},
-                  "Club Pop":          {"bpm": 120, "root": 65.41, "scale": [0, 2, 4, 7, 9],  "kick": True,  "dist": 1.3},
-                  "Dance EDM":         {"bpm": 128, "root": 49.0,  "scale": [0, 3, 5, 7, 10], "kick": True,  "dist": 1.8},
-                  "Action Rock":       {"bpm": 140, "root": 41.2,  "scale": [0, 3, 5, 6, 7, 10], "kick": True, "dist": 3.0},
-                  "Acoustic Chanson":  {"bpm": 92,  "root": 73.42, "scale": [0, 2, 3, 5, 7, 8],  "kick": False, "dist": 1.0},
-                  "Ambient Chill":     {"bpm": 80,  "root": 65.41, "scale": [0, 2, 4, 7, 9, 11], "kick": False, "dist": 1.0},
-              }
-              cfg = genre_cfg.get(genre, genre_cfg["Slap House"])
-              bpm = cfg["bpm"]
-              beat_sec = 60.0 / bpm
-              step_sec = beat_sec / 4.0
-              total_samples = int(sr * duration)
-              t = np.linspace(0, duration, total_samples, endpoint=False)
+          async def make_tts(text_clean, out_file):
+              communicate = edge_tts.Communicate(text_clean, selected_voice, pitch=pitch_val, rate=rate_val)
+              await communicate.save(out_file)
 
-              left = np.zeros(total_samples, dtype=np.float64)
-              right = np.zeros(total_samples, dtype=np.float64)
+          if mode == "vocal" and lyrics:
+              # Убираем технические теги [Verse], [Chorus] перед озвучкой, оставляя паузы
+              clean_lyrics = re.sub(r'\[.*?\]', ' ... ', lyrics)
+              clean_lyrics = re.sub(r'\s+', ' ', clean_lyrics).strip()
+              if clean_lyrics:
+                  asyncio.run(make_tts(clean_lyrics, vocal_raw_mp3))
+                  # Вокальная цепочка обработки: эквалайзер, лёгкий хорус/дилей и компрессия
+                  af_vocal = (
+                      "highpass=f=90,lowpass=f=11000,"
+                      "equalizer=f=3200:t=q:w=1.5:g=4,"
+                      "aecho=0.8:0.7:45|90:0.25|0.15,"
+                      "acompressor=threshold=-18dB:ratio=3:attack=10:release=120"
+                  )
+                  subprocess.run([
+                      "ffmpeg", "-y", "-i", vocal_raw_mp3,
+                      "-af", af_vocal, "-ar", "44100", "-ac", "2", vocal_proc_wav
+                  ], check=True)
+                  has_vocal = True
 
-              chords = [
-                  [0, 3, 7],
-                  [5, 8, 12],
-                  [7, 10, 14],
-                  [3, 7, 10]
-              ]
-              rng.shuffle(chords)
+          # Если есть вокал, подгоняем длительность минусовки под длину вокала + 4 сек хвоста
+          sr = 44100
+          vocal_data = None
+          if has_vocal and os.path.exists(vocal_proc_wav):
+              _, v_arr = wavfile.read(vocal_proc_wav)
+              vocal_data = v_arr.astype(np.float64) / 32768.0
+              vocal_sec = len(vocal_data) / sr
+              duration = max(duration, int(vocal_sec + 4))
 
-              num_steps = int(duration / step_sec)
-              for step in range(num_steps):
-                  s_start = int(step * step_sec * sr)
-                  s_len = min(int(step_sec * sr), total_samples - s_start)
-                  if s_len <= 0:
-                      break
-                  lt = np.arange(s_len) / sr
-                  bar = (step // 16) % 4
-                  chord = chords[bar]
+          # 2. Генерация многослойной студийной аранжировки (жирный бас, аккорды, ударные, лид)
+          seed = int(hashlib.sha256((prompt + genre + timbre).encode("utf-8")).hexdigest()[:8], 16)
+          rng = np.random.default_rng(seed)
 
-                  # 1. Ударные (Kick + Hi-Hat + Snare)
-                  if cfg["kick"] and step % 4 == 0:
-                      env_k = np.exp(-lt * 18.0)
-                      freq_k = 48.0 + 110.0 * np.exp(-lt * 35.0)
-                      kick = np.sin(2 * np.pi * freq_k * lt) * env_k * 0.75
-                      left[s_start:s_start+s_len] += kick
-                      right[s_start:s_start+s_len] += kick
+          genre_cfg = {
+              "Slap House":       {"bpm": 124, "root": 55.0,  "scale": [0, 3, 5, 7, 10],     "kick": True,  "drive": 2.6},
+              "Club Pop":         {"bpm": 120, "root": 65.41, "scale": [0, 2, 4, 7, 9],      "kick": True,  "drive": 1.6},
+              "Dance EDM":        {"bpm": 128, "root": 49.0,  "scale": [0, 3, 5, 7, 10],     "kick": True,  "drive": 2.2},
+              "Action Rock":      {"bpm": 140, "root": 41.2,  "scale": [0, 3, 5, 6, 7, 10],  "kick": True,  "drive": 3.4},
+              "Acoustic Chanson": {"bpm": 92,  "root": 73.42, "scale": [0, 2, 3, 5, 7, 8],   "kick": False, "drive": 1.2},
+              "Ambient Chill":    {"bpm": 82,  "root": 65.41, "scale": [0, 2, 4, 7, 9, 11],  "kick": False, "drive": 1.1},
+          }
+          cfg = genre_cfg.get(genre, genre_cfg["Slap House"])
+          bpm = cfg["bpm"]
+          beat_sec = 60.0 / bpm
+          step_sec = beat_sec / 4.0
+          total_samples = int(sr * duration)
 
-                  if step % 4 == 2:
-                      hat = rng.normal(0, 1, s_len) * np.exp(-lt * 45.0) * 0.18
-                      left[s_start:s_start+s_len] += hat * 0.8
-                      right[s_start:s_start+s_len] += hat * 1.1
+          left = np.zeros(total_samples, dtype=np.float64)
+          right = np.zeros(total_samples, dtype=np.float64)
 
-                  if cfg["kick"] and step % 8 == 4:
-                      snare = (rng.normal(0, 1, s_len) * 0.5 + np.sin(2 * np.pi * 190 * lt) * 0.5) * np.exp(-lt * 20.0) * 0.45
-                      left[s_start:s_start+s_len] += snare
-                      right[s_start:s_start+s_len] += snare
+          chords = [[0, 3, 7, 10], [8, 12, 15, 19], [3, 7, 10, 14], [10, 14, 17, 21]]
+          rng.shuffle(chords)
 
-                  # 2. Бас (Slap / Sub)
-                  bass_note = chord[0] if step % 2 == 0 else chord[0] + 12
-                  f_bass = cfg["root"] * (2 ** (bass_note / 12.0))
-                  env_b = np.exp(-lt * (9.0 if "Slap" in genre else 4.0))
-                  bass_wave = np.tanh(np.sin(2 * np.pi * f_bass * lt) * cfg["dist"]) * env_b * 0.42
-                  left[s_start:s_start+s_len] += bass_wave
-                  right[s_start:s_start+s_len] += bass_wave
+          def rich_osc(freq, t_arr, detune=0.004):
+              # Суперпила из 3 расстроенных голосов для плотного аналогового звука
+              s1 = 2.0 * ((freq * t_arr) % 1.0) - 1.0
+              s2 = 2.0 * ((freq * (1.0 - detune) * t_arr) % 1.0) - 1.0
+              s3 = 2.0 * ((freq * (1.0 + detune) * t_arr) % 1.0) - 1.0
+              return (s1 + 0.7 * s2 + 0.7 * s3) / 2.4
 
-                  # 3. Мелодия / Арпеджио из хэша промпта
-                  if rng.random() > 0.25:
-                      note_deg = rng.choice(cfg["scale"]) + 24
-                      f_lead = cfg["root"] * (2 ** (note_deg / 12.0))
-                      env_l = np.exp(-lt * 6.5)
-                      lead = (0.6 * np.sin(2 * np.pi * f_lead * lt) + 0.3 * np.sin(2 * np.pi * f_lead * 2 * lt)) * env_l * 0.28
-                      pan = 0.35 + 0.3 * np.sin(step * 0.5)
-                      left[s_start:s_start+s_len] += lead * (1.0 - pan)
-                      right[s_start:s_start+s_len] += lead * pan
+          num_steps = int(duration / step_sec)
+          for step in range(num_steps):
+              s_start = int(step * step_sec * sr)
+              s_len = min(int(step_sec * sr), total_samples - s_start)
+              if s_len <= 0:
+                  break
+              lt = np.arange(s_len) / sr
+              bar = (step // 16) % 4
+              chord = chords[bar]
 
-                  # 4. Пэд / Атмосфера
-                  for n_off in chord:
-                      f_pad = cfg["root"] * 2.0 * (2 ** (n_off / 12.0))
-                      pad = np.sin(2 * np.pi * f_pad * (lt + step * step_sec)) * 0.06
-                      left[s_start:s_start+s_len] += pad
-                      right[s_start:s_start+s_len] += pad * 0.95
+              # Бочка (Punchy Kick)
+              if cfg["kick"] and step % 4 == 0:
+                  env_k = np.exp(-lt * 16.0)
+                  freq_k = 46.0 + 130.0 * np.exp(-lt * 40.0)
+                  kick = np.tanh(np.sin(2 * np.pi * freq_k * lt) * 1.6) * env_k * 0.85
+                  left[s_start:s_start+s_len] += kick
+                  right[s_start:s_start+s_len] += kick
 
-              stereo = np.vstack([left, right]).T
-              peak = np.max(np.abs(stereo))
-              if peak > 0:
-                  stereo = stereo / peak * 0.92
-              wavfile.write(raw_wav, sr, (stereo * 32767).astype(np.int16))
-              print("Generated via GitHub Procedural Genre Synth")
+              # Хэты и снэйр
+              if step % 2 == 1:
+                  hat = rng.normal(0, 1, s_len) * np.exp(-lt * 55.0) * (0.16 if step % 4 == 2 else 0.07)
+                  left[s_start:s_start+s_len] += hat * 0.75
+                  right[s_start:s_start+s_len] += hat * 1.15
 
-          os.system(f'ffmpeg -y -i "{raw_wav}" -af "loudnorm=I=-14:TP=-1.5:LRA=11" -b:a 320k "{track_name}.mp3"')
-          os.rename(raw_wav, f"{track_name}.wav")
+              if cfg["kick"] and step % 8 == 4:
+                  snare = (rng.normal(0, 1, s_len) * 0.65 + np.sin(2 * np.pi * 185 * lt) * 0.45) * np.exp(-lt * 18.0) * 0.5
+                  left[s_start:s_start+s_len] += snare
+                  right[s_start:s_start+s_len] += snare
+
+              # Сайдчейн-огибающая (качает музыку в такт бочке)
+              sc_phase = (step % 4) / 4.0
+              sidechain = 0.35 + 0.65 * sc_phase if cfg["kick"] else 1.0
+
+              # Многослойный Slap/Sub Бас
+              b_note = chord[0] if step % 4 != 3 else chord[0] + 12
+              f_bass = cfg["root"] * (2 ** (b_note / 12.0))
+              env_b = np.exp(-lt * (8.5 if "Slap" in genre else 3.5))
+              sub_b = np.sin(2 * np.pi * f_bass * lt)
+              harm_b = rich_osc(f_bass * 2.0, lt, 0.005) * 0.45
+              bass = np.tanh((sub_b + harm_b) * cfg["drive"]) * env_b * sidechain * 0.48
+              left[s_start:s_start+s_len] += bass
+              right[s_start:s_start+s_len] += bass
+
+              # Широкие стерео-аккорды (SuperSaw Pad)
+              for idx_n, n_off in enumerate(chord):
+                  f_pad = cfg["root"] * 4.0 * (2 ** (n_off / 12.0))
+                  w_l = rich_osc(f_pad, lt + step * step_sec, 0.006) * 0.055 * sidechain
+                  w_r = rich_osc(f_pad * 1.002, lt + step * step_sec, 0.006) * 0.055 * sidechain
+                  left[s_start:s_start+s_len] += w_l
+                  right[s_start:s_start+s_len] += w_r
+
+              # Мелодический плак / арпеджио (приглушается, если поёт вокал)
+              lead_gain = 0.14 if has_vocal else 0.28
+              if rng.random() > 0.3:
+                  deg = rng.choice(cfg["scale"]) + 24
+                  f_lead = cfg["root"] * (2 ** (deg / 12.0))
+                  env_l = np.exp(-lt * 7.0)
+                  lead = rich_osc(f_lead, lt, 0.003) * env_l * lead_gain * sidechain
+                  pan = 0.3 + 0.4 * np.sin(step * 0.6)
+                  left[s_start:s_start+s_len] += lead * (1.0 - pan)
+                  right[s_start:s_start+s_len] += lead * pan
+
+          # 3. Сведение вокала поверх музыки (с интро 2 секунды)
+          if has_vocal and vocal_data is not None:
+              intro_offset = int(2.0 * sr)
+              end_pos = min(total_samples, intro_offset + len(vocal_data))
+              v_len = end_pos - intro_offset
+              if v_len > 0:
+                  # Авто-приглушение середины музыки (ducking), чтобы голос читался чётко
+                  left[intro_offset:end_pos] *= 0.62
+                  right[intro_offset:end_pos] *= 0.62
+                  left[intro_offset:end_pos] += vocal_data[:v_len, 0] * 1.15
+                  right[intro_offset:end_pos] += vocal_data[:v_len, 1] * 1.15
+
+          stereo = np.vstack([left, right]).T
+          peak = np.max(np.abs(stereo))
+          if peak > 0:
+              stereo = stereo / peak * 0.94
+
+          raw_mix = "mix_raw.wav"
+          wavfile.write(raw_mix, sr, (stereo * 32767).astype(np.int16))
+
+          # Финальный студийный мастеринг через FFmpeg
+          subprocess.run([
+              "ffmpeg", "-y", "-i", raw_mix,
+              "-af", "acompressor=threshold=-14dB:ratio=2.5:attack=15:release=150,loudnorm=I=-13:TP=-1.0:LRA=9",
+              "-b:a", "320k", f"{track_name}.mp3"
+          ], check=True)
+          os.rename(raw_mix, f"{track_name}.wav")
           EOF
-          python3 compose.py
+          python3 compose_song.py
 
-      - name: Upload Generated Track
+      - name: Upload Generated Song
         uses: actions/upload-artifact@v4
         with:
           name: "${{ github.event.inputs.track_name }}"
