@@ -1,2 +1,2 @@
-rootProject.name = "Почти Суно"
+rootProject.name = "Загрузчик_Суно"
 include ':app'
