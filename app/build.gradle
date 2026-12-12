@@ -9,7 +9,7 @@ android {
         applicationId "com.sunodownload.version1"
         minSdk 26
         targetSdk 34
-        versionCode 273
+        versionCode 274
         versionName "1"
         multiDexEnabled true
     }
