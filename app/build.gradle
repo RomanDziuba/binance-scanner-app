@@ -3,13 +3,13 @@ plugins {
 }
 
 android {
-    namespace 'com.roman.version1'
+    namespace 'com.sunodownload.version1'
     compileSdk 34
     defaultConfig {
-        applicationId "com.roman.version1"
+        applicationId "com.sunodownload.version1"
         minSdk 26
         targetSdk 34
-        versionCode 268
+        versionCode 269
         versionName "1"
         multiDexEnabled true
     }
