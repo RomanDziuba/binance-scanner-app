@@ -7,8 +7,14 @@ import android.content.ClipboardManager;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ColorFilter;
+import android.graphics.Paint;
+import android.graphics.PixelFormat;
+import android.graphics.Rect;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.media.MediaExtractor;
 import android.media.MediaFormat;
@@ -55,9 +61,13 @@ public class MainActivity extends Activity {
 
     private static final int MIN_TRACK_BYTES = 50 * 1024;
 
+    private FrameLayout rootContainer;
+    private View splashView;
+    private ScrollView mainScroll;
+
     private EditText editLinks;
     private TextView statusView, logView, nowPlayingView;
-    private Button btnPasteClipboard, btnDownloadAll, btnClear, btnCopyLog, btnPlayPause, btnStop;
+    private Button btnPasteClipboard, btnDownloadAll, btnClear, btnCopyLog, btnInfo, btnPlayPause, btnStop;
     private SeekBar audioSeekBar;
     private ListView filesListView;
     private WebView bgWebView;
@@ -87,27 +97,162 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(Color.parseColor("#0F0F0F"));
+        rootContainer = new FrameLayout(this);
+        rootContainer.setBackgroundColor(Color.parseColor("#0F0F0F"));
+
+        buildMainScreen();
+        buildSplashScreen();
+
+        rootContainer.addView(mainScroll);
+        rootContainer.addView(splashView);
+
+        setContentView(rootContainer);
+        refreshSavedFiles();
+        startSeekBarUpdater();
+
+        handler.postDelayed(this::dismissSplashScreen, 1500);
+    }
+
+    private void buildSplashScreen() {
+        LinearLayout splash = new LinearLayout(this);
+        splash.setOrientation(LinearLayout.VERTICAL);
+        splash.setGravity(Gravity.CENTER);
+        splash.setBackgroundColor(Color.parseColor("#0A0E17"));
+        splash.setPadding(36, 36, 36, 36);
+        splash.setLayoutParams(new FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
+        ));
+
+        ImageView flagView = new ImageView(this);
+        flagView.setImageDrawable(createUkraineFlagDrawable(132, 84));
+        LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(264, 168);
+        flp.setMargins(0, 0, 0, 24);
+        flagView.setLayoutParams(flp);
+        splash.addView(flagView);
+
+        TextView title = new TextView(this);
+        title.setText("SUNO DOWNLOAD MASTER");
+        title.setTextColor(Color.parseColor("#38BDF8"));
+        title.setTextSize(24f);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setGravity(Gravity.CENTER);
+        splash.addView(title);
+
+        TextView badge = new TextView(this);
+        badge.setText("v15 • DIRECT AUDIO & MP3 ENGINE");
+        badge.setTextColor(Color.parseColor("#FACC15"));
+        badge.setTextSize(12f);
+        badge.setTypeface(Typeface.DEFAULT_BOLD);
+        badge.setGravity(Gravity.CENTER);
+        badge.setPadding(0, 8, 0, 20);
+        splash.addView(badge);
+
+        TextView author = new TextView(this);
+        author.setText("Dziuba Roman 2026");
+        author.setTextColor(Color.parseColor("#E2E8F0"));
+        author.setTextSize(16f);
+        author.setTypeface(Typeface.DEFAULT_BOLD);
+        author.setGravity(Gravity.CENTER);
+        splash.addView(author);
+
+        TextView loading = new TextView(this);
+        loading.setText("Завантаження...");
+        loading.setTextColor(Color.parseColor("#94A3B8"));
+        loading.setTextSize(12f);
+        loading.setGravity(Gravity.CENTER);
+        loading.setPadding(0, 28, 0, 0);
+        splash.addView(loading);
+
+        splashView = splash;
+    }
+
+    private void dismissSplashScreen() {
+        if (splashView == null || splashView.getVisibility() == View.GONE) return;
+        splashView.animate()
+            .alpha(0f)
+            .setDuration(320)
+            .withEndAction(() -> {
+                splashView.setVisibility(View.GONE);
+                handler.postDelayed(this::checkClipboardAndOfferDownload, 250);
+            })
+            .start();
+    }
+
+    private Drawable createUkraineFlagDrawable(int widthPx, int heightPx) {
+        return new Drawable() {
+            private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+            @Override
+            public void draw(Canvas canvas) {
+                Rect b = getBounds();
+                int w = b.width() > 0 ? b.width() : widthPx;
+                int h = b.height() > 0 ? b.height() : heightPx;
+                int halfH = h / 2;
+
+                paint.setStyle(Paint.Style.FILL);
+                paint.setColor(Color.parseColor("#0057B7"));
+                canvas.drawRect(b.left, b.top, b.left + w, b.top + halfH, paint);
+
+                paint.setColor(Color.parseColor("#FFD700"));
+                canvas.drawRect(b.left, b.top + halfH, b.left + w, b.top + h, paint);
+
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(3f);
+                paint.setColor(Color.parseColor("#334155"));
+                canvas.drawRect(b.left + 1.5f, b.top + 1.5f, b.left + w - 1.5f, b.top + h - 1.5f, paint);
+            }
+
+            @Override
+            public void setAlpha(int alpha) {
+                paint.setAlpha(alpha);
+            }
+
+            @Override
+            public void setColorFilter(ColorFilter colorFilter) {
+                paint.setColorFilter(colorFilter);
+            }
+
+            @Override
+            public int getOpacity() {
+                return PixelFormat.TRANSLUCENT;
+            }
+        };
+    }
+
+    private void buildMainScreen() {
+        mainScroll = new ScrollView(this);
+        mainScroll.setBackgroundColor(Color.parseColor("#0F0F0F"));
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(24, 24, 24, 24);
-        scroll.addView(root);
+        mainScroll.addView(root);
+
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        titleRow.setPadding(0, 0, 0, 6);
+
+        ImageView miniFlag = new ImageView(this);
+        miniFlag.setImageDrawable(createUkraineFlagDrawable(54, 36));
+        LinearLayout.LayoutParams mflp = new LinearLayout.LayoutParams(68, 44);
+        mflp.setMargins(0, 0, 12, 0);
+        miniFlag.setLayoutParams(mflp);
+        titleRow.addView(miniFlag);
 
         TextView header = new TextView(this);
-        header.setText("🎵 Suno MP3 Hunter v14");
+        header.setText("Suno Download Master v15");
         header.setTextColor(Color.parseColor("#38BDF8"));
         header.setTextSize(19f);
         header.setTypeface(Typeface.DEFAULT_BOLD);
-        header.setGravity(Gravity.CENTER);
-        header.setPadding(0, 0, 0, 6);
-        root.addView(header);
+        titleRow.addView(header);
+
+        root.addView(titleRow);
 
         TextView subHeader = new TextView(this);
-        subHeader.setText("sunodownload • Рабочий поток найден • Проверка контейнера");
+        subHeader.setText("Dziuba Roman 2026 • sunodownload");
         subHeader.setTextColor(Color.parseColor("#94A3B8"));
-        subHeader.setTextSize(11f);
+        subHeader.setTextSize(11.5f);
         subHeader.setGravity(Gravity.CENTER);
         subHeader.setPadding(0, 0, 0, 14);
         root.addView(subHeader);
@@ -127,21 +272,28 @@ public class MainActivity extends Activity {
         row1.setOrientation(LinearLayout.HORIZONTAL);
 
         btnPasteClipboard = createRoundButton("📋 Вставить", "#0F766E");
-        LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.1f);
+        LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.05f);
         lp1.setMargins(0, 0, 4, 0);
         btnPasteClipboard.setLayoutParams(lp1);
         btnPasteClipboard.setOnClickListener(v -> pasteFromClipboard(true));
         row1.addView(btnPasteClipboard);
 
-        btnCopyLog = createRoundButton("📄 Копировать лог", "#3730A3");
-        LinearLayout.LayoutParams lpMid = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.1f);
+        btnCopyLog = createRoundButton("📄 Лог", "#3730A3");
+        LinearLayout.LayoutParams lpMid = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.85f);
         lpMid.setMargins(4, 0, 4, 0);
         btnCopyLog.setLayoutParams(lpMid);
         btnCopyLog.setOnClickListener(v -> copyDebugLogToClipboard());
         row1.addView(btnCopyLog);
 
+        btnInfo = createRoundButton("ℹ️ Инфо", "#0369A1");
+        LinearLayout.LayoutParams lpInfo = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.9f);
+        lpInfo.setMargins(4, 0, 4, 0);
+        btnInfo.setLayoutParams(lpInfo);
+        btnInfo.setOnClickListener(v -> showInfoDialog());
+        row1.addView(btnInfo);
+
         btnClear = createRoundButton("🗑 Очистить", "#334155");
-        LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.8f);
+        LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.9f);
         lp2.setMargins(4, 0, 0, 0);
         btnClear.setLayoutParams(lp2);
         btnClear.setOnClickListener(v -> {
@@ -151,7 +303,7 @@ public class MainActivity extends Activity {
         row1.addView(btnClear);
         mainCard.addView(row1);
 
-        btnDownloadAll = createRoundButton("⬇️ Скачать трек (v14)", "#1D4ED8");
+        btnDownloadAll = createRoundButton("⬇️ Скачать трек (v15)", "#1D4ED8");
         btnDownloadAll.setOnClickListener(v -> startBatchDownload());
         mainCard.addView(btnDownloadAll);
 
@@ -245,10 +397,91 @@ public class MainActivity extends Activity {
             }
         });
         playerCard.addView(filesListView);
+    }
 
-        setContentView(scroll);
-        refreshSavedFiles();
-        startSeekBarUpdater();
+    private void showInfoDialog() {
+        ScrollView infoScroll = new ScrollView(this);
+        infoScroll.setBackgroundColor(Color.parseColor("#141414"));
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(28, 24, 28, 24);
+        infoScroll.addView(box);
+
+        LinearLayout headRow = new LinearLayout(this);
+        headRow.setOrientation(LinearLayout.HORIZONTAL);
+        headRow.setGravity(Gravity.CENTER_VERTICAL);
+        headRow.setPadding(0, 0, 0, 14);
+
+        ImageView flag = new ImageView(this);
+        flag.setImageDrawable(createUkraineFlagDrawable(60, 40));
+        LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(78, 52);
+        flp.setMargins(0, 0, 12, 0);
+        flag.setLayoutParams(flp);
+        headRow.addView(flag);
+
+        TextView title = new TextView(this);
+        title.setText("Suno download master\nDziuba Roman • 2026");
+        title.setTextColor(Color.parseColor("#38BDF8"));
+        title.setTextSize(16f);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        headRow.addView(title);
+        box.addView(headRow);
+
+        TextView uaText = new TextView(this);
+        uaText.setText(
+            "Suno download master, розробник Дзюба Роман, 2026.\n" +
+            "Сподіваюсь Вам сподобався цей додаток! Він абсолютно безкоштовний!\n" +
+            "Якщо є бажання, то ви завжди можете подякувати!)))"
+        );
+        uaText.setTextColor(Color.parseColor("#F8FAFC"));
+        uaText.setTextSize(13f);
+        uaText.setPadding(0, 0, 0, 14);
+        box.addView(uaText);
+
+        TextView enText = new TextView(this);
+        enText.setText(
+            "Suno download master, developer Dziuba Roman, 2026.\n" +
+            "I hope you liked this app! It is completely free!\n" +
+            "If you wish, you can always say thank you!)))"
+        );
+        enText.setTextColor(Color.parseColor("#CBD5E1"));
+        enText.setTextSize(12.5f);
+        enText.setPadding(0, 0, 0, 16);
+        box.addView(enText);
+
+        TextView monoLabel = new TextView(this);
+        monoLabel.setText("💳 Monobank — натисніть, щоб скопіювати номер картки:");
+        monoLabel.setTextColor(Color.parseColor("#FACC15"));
+        monoLabel.setTextSize(13f);
+        monoLabel.setTypeface(Typeface.DEFAULT_BOLD);
+        monoLabel.setPadding(0, 0, 0, 8);
+        box.addView(monoLabel);
+
+        box.addView(createCardCopyButton("4441111079514034   ₴ (ГРН)", "4441111079514034", "#0F766E"));
+        box.addView(createCardCopyButton("4874100087586429   $ (USD)", "4874100087586429", "#1D4ED8"));
+        box.addView(createCardCopyButton("4874100087586429   € (EUR)", "4874100087586429", "#3730A3"));
+
+        new AlertDialog.Builder(this)
+            .setView(infoScroll)
+            .setPositiveButton("Закрити", null)
+            .show();
+    }
+
+    private Button createCardCopyButton(String label, String cardNumber, String colorHex) {
+        Button b = createRoundButton("📋 " + label, colorHex);
+        b.setOnClickListener(v -> {
+            try {
+                ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null) {
+                    cm.setPrimaryClip(ClipData.newPlainText("Monobank Card", cardNumber));
+                    Toast.makeText(this, "Скопійовано: " + cardNumber, Toast.LENGTH_SHORT).show();
+                }
+            } catch (Exception e) {
+                Toast.makeText(this, "Помилка копіювання", Toast.LENGTH_SHORT).show();
+            }
+        });
+        return b;
     }
 
     private void setupBackgroundWebView(WebView wv) {
@@ -289,7 +522,7 @@ public class MainActivity extends Activity {
                 super.onPageStarted(view, url, favicon);
                 view.evaluateJavascript(
                     "(function() { " +
-                    "  if (window.__sunoHookV14) return; window.__sunoHookV14 = true; " +
+                    "  if (window.__sunoHookV15) return; window.__sunoHookV15 = true; " +
                     "  var origFetch = window.fetch; " +
                     "  if (origFetch) { " +
                     "    window.fetch = function(input, init) { " +
@@ -354,7 +587,8 @@ public class MainActivity extends Activity {
         }
         if (low.contains(".mp3") || low.contains(".m4a") || low.contains(".aac") || low.contains(".ogg")
             || low.contains(".m3u8") || low.contains("song-showcase") || low.contains("cloudfront.net")
-            || low.contains("cdn1.suno.ai") || low.contains("cdn2.suno.ai") || low.contains("cdn-o.suno.com")) {
+            || low.contains("cdn1.suno.ai") || low.contains("cdn2.suno.ai") || low.contains("cdn-o.suno.com")
+            || low.contains("/api/")) {
             addAudioCandidate(url);
         }
     }
@@ -370,7 +604,9 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        handler.postDelayed(this::checkClipboardAndOfferDownload, 350);
+        if (splashView == null || splashView.getVisibility() == View.GONE) {
+            handler.postDelayed(this::checkClipboardAndOfferDownload, 350);
+        }
     }
 
     private void checkClipboardAndOfferDownload() {
@@ -454,7 +690,7 @@ public class MainActivity extends Activity {
         isBusy = true;
         btnDownloadAll.setEnabled(false);
         clearDebugLog();
-        appendLog("=== MP3 HUNTER v14 (sunodownload) ===");
+        appendLog("=== SUNO DOWNLOAD MASTER v15 ===");
         statusView.setText("Статус: ⏳ Загрузка (" + links.size() + ")...");
 
         new Thread(() -> {
@@ -527,7 +763,7 @@ public class MainActivity extends Activity {
         final String targetPageUrl = resolvedUrl;
         handler.post(() -> bgWebView.loadUrl(targetPageUrl));
 
-        long deadline = System.currentTimeMillis() + 8000L;
+        long deadline = System.currentTimeMillis() + 8500L;
         while (System.currentTimeMillis() < deadline) {
             try {
                 Thread.sleep(450);
@@ -540,7 +776,7 @@ public class MainActivity extends Activity {
         }
 
         try {
-            Thread.sleep(1200);
+            Thread.sleep(1500);
         } catch (InterruptedException ignored) {}
         extractUrlsFromText(htmlBody);
 
@@ -571,7 +807,6 @@ public class MainActivity extends Activity {
             title = (songId != null) ? ("Suno_" + songId.substring(0, 8)) : ("SunoTrack_" + (System.currentTimeMillis() % 100000));
         }
 
-        // Приоритет: перехваченные URL (включая song-showcase и др.) + запасные кандидаты
         Set<String> candidates = new LinkedHashSet<>();
         synchronized (streamLock) {
             for (String u : interceptedAudioUrls) {
@@ -593,7 +828,7 @@ public class MainActivity extends Activity {
         int attempt = 0;
         for (String audioUrl : candidates) {
             String lowUrl = audioUrl.toLowerCase(Locale.ROOT);
-            if (lowUrl.contains("/api/") || lowUrl.endsWith("/")) continue;
+            if (lowUrl.contains("/api/oembed") || lowUrl.endsWith("/")) continue;
             attempt++;
 
             FetchResult fr = fetchBytesWithMeta(audioUrl, resolvedUrl);
@@ -633,7 +868,7 @@ public class MainActivity extends Activity {
     private void extractUrlsFromText(String text) {
         if (text == null || text.isEmpty()) return;
         String unescaped = text.replace("\\u002F", "/").replace("\\/", "/");
-        Matcher m = Pattern.compile("https?://[^\"'\\s<>\\\\]+(?:\\.mp3|\\.m4a|\\.aac|\\.ogg|\\.wav|\\.m3u8|song-showcase)[^\"'\\s<>\\\\]*", Pattern.CASE_INSENSITIVE).matcher(unescaped);
+        Matcher m = Pattern.compile("https?://[^\"'\\s<>\\\\]+(?:\\.mp3|\\.m4a|\\.aac|\\.ogg|\\.wav|\\.m3u8|\\/audio|song-showcase)[^\"'\\s<>\\\\]*", Pattern.CASE_INSENSITIVE).matcher(unescaped);
         while (m.find()) {
             inspectPotentialAudioUrl(m.group(0));
         }
