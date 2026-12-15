@@ -9,7 +9,7 @@ android {
         applicationId "com.sunodownload.version2"
         minSdk 26
         targetSdk 34
-        versionCode 288
+        versionCode 289
         versionName "2"
         multiDexEnabled true
     }
@@ -19,7 +19,7 @@ android {
     }
     applicationVariants.all { variant ->
         variant.outputs.all { output ->
-            outputFileName = "Загруз_Суно_v2-" + variant.name + ".apk"
+            outputFileName = "Sunownload_v2-" + variant.name + ".apk"
         }
     }
 }
