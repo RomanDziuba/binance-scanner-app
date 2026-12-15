@@ -139,7 +139,7 @@ public class MainActivity extends Activity {
         splash.addView(title);
 
         TextView badge = new TextView(this);
-        badge.setText("v15 • DIRECT AUDIO & MP3 ENGINE");
+        badge.setText("v16 • VERIFIED AUDIO SAVER");
         badge.setTextColor(Color.parseColor("#FACC15"));
         badge.setTextSize(12f);
         badge.setTypeface(Typeface.DEFAULT_BOLD);
@@ -241,7 +241,7 @@ public class MainActivity extends Activity {
         titleRow.addView(miniFlag);
 
         TextView header = new TextView(this);
-        header.setText("Suno Download Master v15");
+        header.setText("Suno Download Master v16");
         header.setTextColor(Color.parseColor("#38BDF8"));
         header.setTextSize(19f);
         header.setTypeface(Typeface.DEFAULT_BOLD);
@@ -303,7 +303,7 @@ public class MainActivity extends Activity {
         row1.addView(btnClear);
         mainCard.addView(row1);
 
-        btnDownloadAll = createRoundButton("⬇️ Скачать трек (v15)", "#1D4ED8");
+        btnDownloadAll = createRoundButton("⬇️ Скачать трек (v16)", "#1D4ED8");
         btnDownloadAll.setOnClickListener(v -> startBatchDownload());
         mainCard.addView(btnDownloadAll);
 
@@ -522,7 +522,7 @@ public class MainActivity extends Activity {
                 super.onPageStarted(view, url, favicon);
                 view.evaluateJavascript(
                     "(function() { " +
-                    "  if (window.__sunoHookV15) return; window.__sunoHookV15 = true; " +
+                    "  if (window.__sunoHookV16) return; window.__sunoHookV16 = true; " +
                     "  var origFetch = window.fetch; " +
                     "  if (origFetch) { " +
                     "    window.fetch = function(input, init) { " +
@@ -690,7 +690,7 @@ public class MainActivity extends Activity {
         isBusy = true;
         btnDownloadAll.setEnabled(false);
         clearDebugLog();
-        appendLog("=== SUNO DOWNLOAD MASTER v15 ===");
+        appendLog("=== SUNO DOWNLOAD MASTER v16 ===");
         statusView.setText("Статус: ⏳ Загрузка (" + links.size() + ")...");
 
         new Thread(() -> {
@@ -720,7 +720,7 @@ public class MainActivity extends Activity {
                 if (finalOk > 0) {
                     statusView.setText("Статус: ✅ Готово " + finalOk + " из " + links.size() + " (" + finalInfo + ")");
                 } else {
-                    statusView.setText("Статус: ❌ Открытый поток не найден");
+                    statusView.setText("Статус: ❌ Рабочий аудиопоток не найден");
                 }
             });
         }).start();
@@ -824,6 +824,7 @@ public class MainActivity extends Activity {
 
         String safeTitle = sanitizeFileName(title);
         String suffix = (songId != null) ? songId.substring(0, 6) : String.valueOf(System.currentTimeMillis() % 10000);
+        String mp3FileName = safeTitle + "_" + suffix + ".mp3";
 
         int attempt = 0;
         for (String audioUrl : candidates) {
@@ -844,25 +845,52 @@ public class MainActivity extends Activity {
             appendLog("  URL: " + audioUrl);
 
             if (payload != null && len >= MIN_TRACK_BYTES && !"text/html".equalsIgnoreCase(fr.contentType)) {
-                String ctLow = fr.contentType != null ? fr.contentType.toLowerCase(Locale.ROOT) : "";
-                String ext = ctLow.contains("mp4") || lowUrl.endsWith(".m4a") ? ".m4a" : ".mp3";
-                String mime = ".m4a".equals(ext) ? "audio/mp4" : "audio/mpeg";
-                String fileName = safeTitle + "_" + suffix + ext;
-
-                String savedWhere = writeAudioToDeviceStorage(fileName, payload, mime);
-                File appFile = new File(getFilesDir(), "Suno_Songs/" + fileName);
+                File appFile = writeToAppTempFile(mp3FileName, payload);
                 String diag = inspectWithMediaExtractorAndPlayer(appFile);
                 appendLog("  CHECK: " + diag);
 
-                if (savedWhere != null && diag.startsWith("OK")) {
-                    appendLog("  SUCCESS -> " + savedWhere);
-                    return fileName;
+                if (diag.startsWith("OK")) {
+                    String savedWhere = publishVerifiedAudio(mp3FileName, payload, "audio/mpeg");
+                    if (savedWhere != null) {
+                        appendLog("  SAVED OK -> " + savedWhere);
+                        return mp3FileName;
+                    }
                 } else {
-                    if (appFile.exists()) appFile.delete();
+                    deleteFileEverywhere(mp3FileName);
+                    appendLog("  SKIPPED BAD/ENCRYPTED STREAM");
                 }
             }
         }
         return null;
+    }
+
+    private File writeToAppTempFile(String fileName, byte[] data) {
+        try {
+            File appDir = new File(getFilesDir(), "Suno_Songs");
+            if (!appDir.exists()) appDir.mkdirs();
+            File appFile = new File(appDir, fileName);
+            try (FileOutputStream fos = new FileOutputStream(appFile, false)) {
+                fos.write(data);
+            }
+            return appFile;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private void deleteFileEverywhere(String fileName) {
+        try {
+            File appFile = new File(new File(getFilesDir(), "Suno_Songs"), fileName);
+            if (appFile.exists()) appFile.delete();
+        } catch (Exception ignored) {}
+
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ContentResolver resolver = getContentResolver();
+                Uri existing = findExistingDownloadUri(resolver, fileName);
+                if (existing != null) resolver.delete(existing, null, null);
+            }
+        } catch (Exception ignored) {}
     }
 
     private void extractUrlsFromText(String text) {
@@ -969,7 +997,7 @@ public class MainActivity extends Activity {
         return sb.toString().trim();
     }
 
-    private String writeAudioToDeviceStorage(String fileName, byte[] data, String mimeType) {
+    private String publishVerifiedAudio(String fileName, byte[] data, String mimeType) {
         StringBuilder locations = new StringBuilder();
 
         try {
@@ -1197,7 +1225,7 @@ public class MainActivity extends Activity {
                     for (File f : files) {
                         String name = f.getName();
                         String n = name.toLowerCase(Locale.ROOT);
-                        if (!n.endsWith(".mp3") && !n.endsWith(".m4a")) continue;
+                        if (!n.endsWith(".mp3")) continue;
                         if (!inspectWithMediaExtractorAndPlayer(f).startsWith("OK")) continue;
 
                         String normalized = name.replaceAll("\\s*\\(\\d+\\)(?=\\.[^.]+$)", "");
