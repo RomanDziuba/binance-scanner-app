@@ -96,7 +96,7 @@ public class MainActivity extends Activity {
         scroll.addView(root);
 
         TextView header = new TextView(this);
-        header.setText("🎵 Suno MP3 Hunter v13");
+        header.setText("🎵 Suno MP3 Hunter v14");
         header.setTextColor(Color.parseColor("#38BDF8"));
         header.setTextSize(19f);
         header.setTypeface(Typeface.DEFAULT_BOLD);
@@ -105,7 +105,7 @@ public class MainActivity extends Activity {
         root.addView(header);
 
         TextView subHeader = new TextView(this);
-        subHeader.setText("sunodownload • 5 новых вариантов поиска и сборки MP3");
+        subHeader.setText("sunodownload • Рабочий поток найден • Проверка контейнера");
         subHeader.setTextColor(Color.parseColor("#94A3B8"));
         subHeader.setTextSize(11f);
         subHeader.setGravity(Gravity.CENTER);
@@ -151,12 +151,12 @@ public class MainActivity extends Activity {
         row1.addView(btnClear);
         mainCard.addView(row1);
 
-        btnDownloadAll = createRoundButton("⬇️ Запустить 5 вариантов MP3 (v13)", "#1D4ED8");
+        btnDownloadAll = createRoundButton("⬇️ Скачать трек (v14)", "#1D4ED8");
         btnDownloadAll.setOnClickListener(v -> startBatchDownload());
         mainCard.addView(btnDownloadAll);
 
         statusView = new TextView(this);
-        statusView.setText("Статус: Готов к перебору вариантов 🎧");
+        statusView.setText("Статус: Готов к загрузке 🎧");
         statusView.setTextColor(Color.parseColor("#10B981"));
         statusView.setTextSize(12f);
         statusView.setTypeface(Typeface.DEFAULT_BOLD);
@@ -183,7 +183,7 @@ public class MainActivity extends Activity {
         root.addView(playerCard);
 
         nowPlayingView = new TextView(this);
-        nowPlayingView.setText("▶️ Нажмите на готовый MP3 в списке ниже");
+        nowPlayingView.setText("▶️ Нажмите на скачанный трек в списке ниже");
         nowPlayingView.setTextColor(Color.parseColor("#F8FAFC"));
         nowPlayingView.setTextSize(13f);
         nowPlayingView.setTypeface(Typeface.DEFAULT_BOLD);
@@ -220,7 +220,7 @@ public class MainActivity extends Activity {
         pRow.addView(btnStop);
         playerCard.addView(pRow);
 
-        playerCard.addView(createLabel("📂 Готовые MP3 (нажмите вручную для запуска):"));
+        playerCard.addView(createLabel("📂 Скачанные треки (нажмите вручную для запуска):"));
         filesListView = new ListView(this);
         filesListView.setLayoutParams(new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, 420
@@ -289,7 +289,7 @@ public class MainActivity extends Activity {
                 super.onPageStarted(view, url, favicon);
                 view.evaluateJavascript(
                     "(function() { " +
-                    "  if (window.__sunoHookV13) return; window.__sunoHookV13 = true; " +
+                    "  if (window.__sunoHookV14) return; window.__sunoHookV14 = true; " +
                     "  var origFetch = window.fetch; " +
                     "  if (origFetch) { " +
                     "    window.fetch = function(input, init) { " +
@@ -335,7 +335,7 @@ public class MainActivity extends Activity {
                     "    } " +
                     "  } " +
                     "  var html = document.documentElement ? document.documentElement.outerHTML : ''; " +
-                    "  var m = html.match(/https?:\\/\\/[^\"'\\s<>\\\\]+(?:\\.mp3|\\.m4a|\\.aac|\\.ogg|\\.wav|\\.m3u8|\\/audio)[^\"'\\s<>\\\\]*/gi); " +
+                    "  var m = html.match(/https?:\\/\\/[^\"'\\s<>\\\\]+(?:\\.mp3|\\.m4a|\\.aac|\\.ogg|\\.wav|\\.m3u8|\\/audio|song-showcase)[^\"'\\s<>\\\\]*/gi); " +
                     "  if (m && window.SunoBridge) { for (var j=0; j<m.length; j++) window.SunoBridge.onAudioFound(m[j].replace(/\\\\u002F/g, '/')); } " +
                     "})();",
                     null
@@ -353,8 +353,8 @@ public class MainActivity extends Activity {
             return;
         }
         if (low.contains(".mp3") || low.contains(".m4a") || low.contains(".aac") || low.contains(".ogg")
-            || low.contains(".m3u8") || low.contains("cloudfront.net") || low.contains("cdn1.suno.ai")
-            || low.contains("cdn2.suno.ai") || low.contains("cdn-o.suno.com") || low.contains("/api/")) {
+            || low.contains(".m3u8") || low.contains("song-showcase") || low.contains("cloudfront.net")
+            || low.contains("cdn1.suno.ai") || low.contains("cdn2.suno.ai") || low.contains("cdn-o.suno.com")) {
             addAudioCandidate(url);
         }
     }
@@ -384,8 +384,8 @@ public class MainActivity extends Activity {
 
         new AlertDialog.Builder(this)
             .setTitle("🎵 Найдена ссылка Suno в буфере")
-            .setMessage("Обнаружено ссылок: " + links.size() + "\n" + joined + "\n\nВставить и запустить v13?")
-            .setPositiveButton("Запустить v13", (d, w) -> {
+            .setMessage("Обнаружено ссылок: " + links.size() + "\n" + joined + "\n\nВставить и скачать?")
+            .setPositiveButton("Скачать", (d, w) -> {
                 editLinks.setText(joined);
                 startBatchDownload();
             })
@@ -410,9 +410,9 @@ public class MainActivity extends Activity {
         editLinks.setText(joined);
         if (askToDownload) {
             new AlertDialog.Builder(this)
-                .setTitle("⬇️ Запустить 5 вариантов v13?")
+                .setTitle("⬇️ Скачать найденные треки?")
                 .setMessage("Найдено ссылок Suno: " + links.size())
-                .setPositiveButton("Запустить", (d, w) -> startBatchDownload())
+                .setPositiveButton("Скачать", (d, w) -> startBatchDownload())
                 .setNegativeButton("Позже", null)
                 .show();
         }
@@ -454,8 +454,8 @@ public class MainActivity extends Activity {
         isBusy = true;
         btnDownloadAll.setEnabled(false);
         clearDebugLog();
-        appendLog("=== MP3 HUNTER v13 (sunodownload) ===");
-        statusView.setText("Статус: ⏳ Перебор 5 вариантов (" + links.size() + ")...");
+        appendLog("=== MP3 HUNTER v14 (sunodownload) ===");
+        statusView.setText("Статус: ⏳ Загрузка (" + links.size() + ")...");
 
         new Thread(() -> {
             int okCount = 0;
@@ -465,7 +465,7 @@ public class MainActivity extends Activity {
                 final int idx = i + 1;
                 final String rawUrl = links.get(i);
                 appendLog("[" + idx + "/" + links.size() + "] URL: " + rawUrl);
-                handler.post(() -> statusView.setText("Статус: 🔍 [" + idx + "/" + links.size() + "] Варианты v13..."));
+                handler.post(() -> statusView.setText("Статус: 🔍 [" + idx + "/" + links.size() + "] Загрузка..."));
 
                 String savedPath = resolveAndDownloadSingle(rawUrl);
                 if (savedPath != null && !savedPath.isEmpty()) {
@@ -484,7 +484,7 @@ public class MainActivity extends Activity {
                 if (finalOk > 0) {
                     statusView.setText("Статус: ✅ Готово " + finalOk + " из " + links.size() + " (" + finalInfo + ")");
                 } else {
-                    statusView.setText("Статус: ❌ Готовый MP3 не найден по 5 вариантам");
+                    statusView.setText("Статус: ❌ Открытый поток не найден");
                 }
             });
         }).start();
@@ -539,9 +539,8 @@ public class MainActivity extends Activity {
             }
         }
 
-        // Вариант Д: дополнительный сбор URL со страницы после загрузки
         try {
-            Thread.sleep(1500);
+            Thread.sleep(1200);
         } catch (InterruptedException ignored) {}
         extractUrlsFromText(htmlBody);
 
@@ -572,48 +571,29 @@ public class MainActivity extends Activity {
             title = (songId != null) ? ("Suno_" + songId.substring(0, 8)) : ("SunoTrack_" + (System.currentTimeMillis() % 100000));
         }
 
-        // Вариант Б: опрос API клипа на предмет скрытых аудио-URL
-        if (songId != null) {
-            String[] apiEndpoints = new String[] {
-                "https://studio-api-prod.suno.com/api/clip/" + songId,
-                "https://suno.com/api/clip/" + songId
-            };
-            for (String apiUrl : apiEndpoints) {
-                FetchResult apiRes = fetchBytesWithMeta(apiUrl, resolvedUrl);
-                if (apiRes.error == null && apiRes.bytes != null && apiRes.bytes.length > 0 && apiRes.bytes.length < 2_000_000) {
-                    String body = new String(apiRes.bytes, StandardCharsets.UTF_8);
-                    extractUrlsFromText(body);
+        // Приоритет: перехваченные URL (включая song-showcase и др.) + запасные кандидаты
+        Set<String> candidates = new LinkedHashSet<>();
+        synchronized (streamLock) {
+            for (String u : interceptedAudioUrls) {
+                if (!u.toLowerCase(Locale.ROOT).contains("sil-100.mp3")) {
+                    candidates.add(u);
                 }
             }
         }
 
-        Set<String> candidates = new LinkedHashSet<>();
-        synchronized (streamLock) {
-            candidates.addAll(interceptedAudioUrls);
-        }
-
         if (songId != null) {
-            // Вариант А: альтернативные поддомены аудио/медиа
-            candidates.add("https://audiopipe.suno.com/?item_id=" + songId);
-            candidates.add("https://cdn.suno.com/" + songId + ".mp3");
-            candidates.add("https://media.suno.com/" + songId + ".mp3");
             candidates.add("https://cdn1.suno.ai/" + songId + ".mp3");
             candidates.add("https://cdn2.suno.ai/" + songId + ".mp3");
-
-            // Вариант В: параметризованные CDN-пути
-            candidates.add("https://cdn1.suno.ai/" + songId + ".mp3?format=mp3&download=1");
-            candidates.add("https://cdn2.suno.ai/" + songId + ".mp3?format=mp3&download=1");
-            candidates.add("https://d2lwuy8qc234o3.cloudfront.net/1/clip/" + songId + ".m4a?format=mp3");
+            candidates.add("https://d2lwuy8qc234o3.cloudfront.net/1/clip/" + songId + ".m4a");
         }
 
         String safeTitle = sanitizeFileName(title);
         String suffix = (songId != null) ? songId.substring(0, 6) : String.valueOf(System.currentTimeMillis() % 10000);
-        String mp3FileName = safeTitle + "_" + suffix + ".mp3";
 
         int attempt = 0;
         for (String audioUrl : candidates) {
             String lowUrl = audioUrl.toLowerCase(Locale.ROOT);
-            if (lowUrl.contains("/api/oembed") || lowUrl.endsWith("/")) continue;
+            if (lowUrl.contains("/api/") || lowUrl.endsWith("/")) continue;
             attempt++;
 
             FetchResult fr = fetchBytesWithMeta(audioUrl, resolvedUrl);
@@ -622,30 +602,26 @@ public class MainActivity extends Activity {
                 continue;
             }
 
-            // Вариант Г: если пришёл m3u8 плейлист, пробуем собрать сегменты
             byte[] payload = fr.bytes;
-            if (payload != null && payload.length > 0 && (lowUrl.contains(".m3u8") || isM3u8(payload))) {
-                byte[] merged = mergeHlsSegments(new String(payload, StandardCharsets.UTF_8), audioUrl, resolvedUrl);
-                if (merged != null && merged.length >= MIN_TRACK_BYTES) {
-                    payload = merged;
-                    appendLog("  HLS merged: " + payload.length + "B");
-                }
-            }
-
             int len = payload != null ? payload.length : 0;
             String hexHead = bytesToHex(payload, 12);
             appendLog("[" + attempt + "] HTTP " + fr.httpCode + " CT=" + fr.contentType + " " + len + "B HEX=" + hexHead);
             appendLog("  URL: " + audioUrl);
 
             if (payload != null && len >= MIN_TRACK_BYTES && !"text/html".equalsIgnoreCase(fr.contentType)) {
-                String savedWhere = writeAudioToDeviceStorage(mp3FileName, payload, "audio/mpeg");
-                File appFile = new File(getFilesDir(), "Suno_Songs/" + mp3FileName);
+                String ctLow = fr.contentType != null ? fr.contentType.toLowerCase(Locale.ROOT) : "";
+                String ext = ctLow.contains("mp4") || lowUrl.endsWith(".m4a") ? ".m4a" : ".mp3";
+                String mime = ".m4a".equals(ext) ? "audio/mp4" : "audio/mpeg";
+                String fileName = safeTitle + "_" + suffix + ext;
+
+                String savedWhere = writeAudioToDeviceStorage(fileName, payload, mime);
+                File appFile = new File(getFilesDir(), "Suno_Songs/" + fileName);
                 String diag = inspectWithMediaExtractorAndPlayer(appFile);
                 appendLog("  CHECK: " + diag);
 
                 if (savedWhere != null && diag.startsWith("OK")) {
-                    appendLog("  SUCCESS MP3 -> " + savedWhere);
-                    return mp3FileName;
+                    appendLog("  SUCCESS -> " + savedWhere);
+                    return fileName;
                 } else {
                     if (appFile.exists()) appFile.delete();
                 }
@@ -657,36 +633,9 @@ public class MainActivity extends Activity {
     private void extractUrlsFromText(String text) {
         if (text == null || text.isEmpty()) return;
         String unescaped = text.replace("\\u002F", "/").replace("\\/", "/");
-        Matcher m = Pattern.compile("https?://[^\"'\\s<>\\\\]+(?:\\.mp3|\\.m4a|\\.aac|\\.ogg|\\.wav|\\.m3u8|/audio)[^\"'\\s<>\\\\]*", Pattern.CASE_INSENSITIVE).matcher(unescaped);
+        Matcher m = Pattern.compile("https?://[^\"'\\s<>\\\\]+(?:\\.mp3|\\.m4a|\\.aac|\\.ogg|\\.wav|\\.m3u8|song-showcase)[^\"'\\s<>\\\\]*", Pattern.CASE_INSENSITIVE).matcher(unescaped);
         while (m.find()) {
             inspectPotentialAudioUrl(m.group(0));
-        }
-    }
-
-    private boolean isM3u8(byte[] data) {
-        if (data == null || data.length < 7) return false;
-        String head = new String(data, 0, Math.min(data.length, 64), StandardCharsets.UTF_8).trim();
-        return head.startsWith("#EXTM3U");
-    }
-
-    private byte[] mergeHlsSegments(String playlist, String playlistUrl, String refererUrl) {
-        try {
-            URL base = new URL(playlistUrl);
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            int count = 0;
-            for (String line : playlist.split("\\r?\\n")) {
-                String t = line.trim();
-                if (t.isEmpty() || t.startsWith("#")) continue;
-                URL segUrl = new URL(base, t);
-                FetchResult seg = fetchBytesWithMeta(segUrl.toString(), refererUrl);
-                if (seg.error == null && seg.bytes != null && seg.bytes.length > 0) {
-                    out.write(seg.bytes);
-                    count++;
-                }
-            }
-            return count > 0 ? out.toByteArray() : null;
-        } catch (Exception e) {
-            return null;
         }
     }
 
@@ -1013,7 +962,7 @@ public class MainActivity extends Activity {
                     for (File f : files) {
                         String name = f.getName();
                         String n = name.toLowerCase(Locale.ROOT);
-                        if (!n.endsWith(".mp3")) continue;
+                        if (!n.endsWith(".mp3") && !n.endsWith(".m4a")) continue;
                         if (!inspectWithMediaExtractorAndPlayer(f).startsWith("OK")) continue;
 
                         String normalized = name.replaceAll("\\s*\\(\\d+\\)(?=\\.[^.]+$)", "");
