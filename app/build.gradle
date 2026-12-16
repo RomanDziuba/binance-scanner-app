@@ -3,10 +3,10 @@ plugins {
 }
 
 android {
-    namespace 'com.sunodownload.version2'
+    namespace 'com.example.version2'
     compileSdk 34
     defaultConfig {
-        applicationId "com.sunodownload.version2"
+        applicationId "com.example.version2"
         minSdk 26
         targetSdk 34
         versionCode 289
