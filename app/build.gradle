@@ -3,14 +3,14 @@ plugins {
 }
 
 android {
-    namespace 'com.example.version2'
+    namespace 'com.pribor.version1'
     compileSdk 34
     defaultConfig {
-        applicationId "com.example.version2"
+        applicationId "com.pribor.version1"
         minSdk 26
         targetSdk 34
-        versionCode 289
-        versionName "2"
+        versionCode 290
+        versionName "1"
         multiDexEnabled true
     }
     compileOptions {
@@ -19,7 +19,7 @@ android {
     }
     applicationVariants.all { variant ->
         variant.outputs.all { output ->
-            outputFileName = "Sunownload_v2-" + variant.name + ".apk"
+            outputFileName = "t154_v1-" + variant.name + ".apk"
         }
     }
 }
