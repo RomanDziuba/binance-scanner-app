@@ -2,13 +2,18 @@ package com.example.version1;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.media.MediaExtractor;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.MediaStore;
 import android.util.Base64;
 import android.view.Gravity;
 import android.view.ViewGroup;
@@ -32,6 +37,7 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLDecoder;
@@ -56,6 +62,7 @@ public class MainActivity extends Activity {
             "Mozilla/5.0 (Linux; Android 13; Redmi Note 10 Pro) AppleWebKit/537.36 "
                     + "(KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36";
 
+    private static final String PUBLIC_SUBDIR = "Suno";
     private static final long MAX_COLLECT_TIMEOUT_MS = 120_000L;
     private static final long POLL_INTERVAL_MS = 600L;
     private static final long STALL_WINDOW_MS = 5_000L;
@@ -411,11 +418,13 @@ public class MainActivity extends Activity {
                 AssembleResult result = assembleAndValidateCurrentSession();
                 if (result.success) {
                     downloadCoverIfAvailable(currentSession.coverUrl, result.outputFile.getParentFile());
+                    String publicLocation = publishToMusicSuno(result.outputFile);
                     mainHandler.post(() -> {
                         setStatus("Готово: " + result.outputFile.getName()
                                 + " (" + result.outputFile.length() + " Б)");
                         appendLog("Сохранено: " + result.outputFile.getAbsolutePath()
                                 + " [" + result.containerType + "]");
+                        appendLog("Music/Suno: " + publicLocation);
                     });
                 } else {
                     mainHandler.post(() -> {
@@ -430,6 +439,71 @@ public class MainActivity extends Activity {
                 collectInProgress.set(false);
             }
         });
+    }
+
+    private String publishToMusicSuno(File sourceMp4) {
+        if (sourceMp4 == null || !sourceMp4.exists()) {
+            return "ошибка (исходный файл не найден)";
+        }
+
+        String displayName = sourceMp4.getName();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ContentResolver resolver = getContentResolver();
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.Audio.Media.DISPLAY_NAME, displayName);
+            values.put(MediaStore.Audio.Media.MIME_TYPE, "video/mp4");
+            values.put(MediaStore.Audio.Media.RELATIVE_PATH,
+                    Environment.DIRECTORY_MUSIC + "/" + PUBLIC_SUBDIR);
+            values.put(MediaStore.Audio.Media.IS_PENDING, 1);
+
+            Uri uri = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values);
+            if (uri == null) {
+                return "ошибка MediaStore.insert";
+            }
+
+            try (InputStream in = new FileInputStream(sourceMp4);
+                 OutputStream out = resolver.openOutputStream(uri)) {
+                if (out == null) {
+                    resolver.delete(uri, null, null);
+                    return "ошибка открытия потока MediaStore";
+                }
+                copyStream(in, out);
+                out.flush();
+
+                ContentValues done = new ContentValues();
+                done.put(MediaStore.Audio.Media.IS_PENDING, 0);
+                resolver.update(uri, done, null, null);
+                return uri.toString();
+            } catch (IOException e) {
+                resolver.delete(uri, null, null);
+                return "ошибка копирования в MediaStore: " + e.getMessage();
+            }
+        } else {
+            @SuppressWarnings("deprecation")
+            File publicDir = new File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC),
+                    PUBLIC_SUBDIR);
+            if (!publicDir.exists() && !publicDir.mkdirs()) {
+                return "ошибка создания " + publicDir.getAbsolutePath();
+            }
+            File dest = new File(publicDir, displayName);
+            try (InputStream in = new FileInputStream(sourceMp4);
+                 OutputStream out = new FileOutputStream(dest, false)) {
+                copyStream(in, out);
+                out.flush();
+                return dest.getAbsolutePath();
+            } catch (IOException e) {
+                return "ошибка копирования: " + e.getMessage();
+            }
+        }
+    }
+
+    private void copyStream(InputStream in, OutputStream out) throws IOException {
+        byte[] buf = new byte[16_384];
+        int r;
+        while ((r = in.read(buf)) != -1) {
+            out.write(buf, 0, r);
+        }
     }
 
     private AssembleResult assembleAndValidateCurrentSession() {
@@ -541,11 +615,7 @@ public class MainActivity extends Activity {
                 File coverFile = new File(outDir, "cover_" + id + ".jpg");
                 try (InputStream in = conn.getInputStream();
                      FileOutputStream out = new FileOutputStream(coverFile)) {
-                    byte[] buf = new byte[8192];
-                    int r;
-                    while ((r = in.read(buf)) != -1) {
-                        out.write(buf, 0, r);
-                    }
+                    copyStream(in, out);
                 }
                 appendLog("Обложка сохранена: " + coverFile.getName());
             }
