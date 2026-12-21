@@ -9,7 +9,7 @@ android {
         applicationId "com.example.version1"
         minSdk 26
         targetSdk 34
-        versionCode 298
+        versionCode 299
         versionName "1"
         multiDexEnabled true
     }
