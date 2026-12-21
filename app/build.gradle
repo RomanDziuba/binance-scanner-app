@@ -3,13 +3,13 @@ plugins {
 }
 
 android {
-    namespace 'com.roman.version1'
+    namespace 'com.gptastra.version1'
     compileSdk 34
     defaultConfig {
-        applicationId "com.roman.version1"
+        applicationId "com.gptastra.version1"
         minSdk 26
         targetSdk 34
-        versionCode 290
+        versionCode 291
         versionName "1"
         multiDexEnabled true
     }
@@ -19,7 +19,7 @@ android {
     }
     applicationVariants.all { variant ->
         variant.outputs.all { output ->
-            outputFileName = "t154_v1-" + variant.name + ".apk"
+            outputFileName = "ASTRA_v1-" + variant.name + ".apk"
         }
     }
 }
