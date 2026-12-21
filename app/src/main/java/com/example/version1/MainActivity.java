@@ -1,12 +1,7 @@
 package com.example.version1;
 
-import android.app.Activity;
-import android.os.Bundle;
-import android.widget.*;
-import android.graphics.*;
-import android.view.*;
-
 import android.annotation.SuppressLint;
+import android.app.Activity;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.media.MediaExtractor;
@@ -30,8 +25,6 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
-import androidx.appcompat.app.AppCompatActivity;
-
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
@@ -52,7 +45,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-public class MainActivity extends AppCompatActivity {
+public class MainActivity extends Activity {
 
     // ==================== КОНФИГУРАЦИЯ ====================
     private static final String DEFAULT_URL =
@@ -267,7 +260,6 @@ public class MainActivity extends AppCompatActivity {
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
                 injectMseHook(view);
-                // Мягкий авто-старт воспроизведения, чтобы MSE начал подтягивать сегменты
                 view.evaluateJavascript(
                         "(function(){const a=document.querySelector('audio');if(a&&a.paused){a.play().catch(()=>{});}})();",
                         null
@@ -335,7 +327,6 @@ public class MainActivity extends AppCompatActivity {
                             + " (" + (elapsed / 1000) + "с)";
                     mainHandler.post(() -> setStatus(progressText));
 
-                    // Подталкиваем плеер, если буфер встал
                     mainHandler.post(() -> {
                         injectMseHook(webView);
                         webView.evaluateJavascript(
@@ -480,7 +471,6 @@ public class MainActivity extends AppCompatActivity {
                 appendLog("Обложка сохранена: " + coverFile.getName());
             }
         } catch (Exception ignored) {
-            // Обложка не критична для сборки трека
         } finally {
             if (conn != null) conn.disconnect();
         }
