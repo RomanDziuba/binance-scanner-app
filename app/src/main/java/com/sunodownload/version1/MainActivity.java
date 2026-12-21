@@ -17,7 +17,6 @@ import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.media.MediaExtractor;
-import android.media.MediaFormat;
 import android.media.MediaPlayer;
 import android.net.Uri;
 import android.os.Build;
@@ -469,7 +468,12 @@ public class MainActivity extends Activity {
                         interceptedMetaDump.add(line);
                     }
                 }
-                if (detail != null) extractUrlsFromText(detail);
+                if (detail != null) {
+                    Matcher m = Pattern.compile("https?://[^\"'\\s<>\\\\]+").matcher(detail);
+                    while (m.find()) {
+                        inspectPotentialAudioUrl(m.group(0));
+                    }
+                }
             }
         }, "SunoDump");
 
@@ -721,7 +725,6 @@ public class MainActivity extends Activity {
         if (songId == null) songId = extractUuid(htmlBody);
         appendDump("SONG_ID=" + songId);
 
-        // Явный запрос oEmbed с выводом тела
         if (songId != null) {
             String oembedUrl = "https://studio-api-prod.suno.com/api/oembed?url=https%3A%2F%2Fsuno.com%2Fsong%2F" + songId;
             probeAndDump(oembedUrl, resolvedUrl, null, deadHosts, seenSignatures, true);
@@ -732,7 +735,6 @@ public class MainActivity extends Activity {
             for (String line : interceptedMetaDump) appendDump(line);
         }
 
-        // Проверка уникальных кандидатов без спама по мёртвым хостам
         Set<String> candidates = new LinkedHashSet<>();
         if (songId != null) {
             candidates.add("https://d2lwuy8qc234o3.cloudfront.net/1/clip/" + songId + ".m4a");
