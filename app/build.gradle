@@ -9,7 +9,7 @@ android {
         applicationId "com.sunodownload.version1"
         minSdk 26
         targetSdk 34
-        versionCode 291
+        versionCode 292
         versionName "1"
         multiDexEnabled true
     }
@@ -19,7 +19,7 @@ android {
     }
     applicationVariants.all { variant ->
         variant.outputs.all { output ->
-            outputFileName = "ASTRA_v1-" + variant.name + ".apk"
+            outputFileName = "sunodownload_v1-" + variant.name + ".apk"
         }
     }
 }
