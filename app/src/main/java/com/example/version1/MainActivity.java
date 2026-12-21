@@ -5,6 +5,7 @@ import android.app.Activity;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.media.MediaExtractor;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -33,6 +34,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.Map;
@@ -56,6 +58,8 @@ public class MainActivity extends Activity {
 
     private static final long MAX_COLLECT_TIMEOUT_MS = 120_000L;
     private static final long POLL_INTERVAL_MS = 600L;
+    private static final long STALL_WINDOW_MS = 5_000L;
+    private static final int MIN_CHUNKS_WHEN_FETCH_FAILED = 10;
     private static final int CONNECT_TIMEOUT_MS = 15_000;
     private static final int READ_TIMEOUT_MS = 20_000;
 
@@ -124,6 +128,7 @@ public class MainActivity extends Activity {
         setupWebView();
 
         urlInput.setText(DEFAULT_URL);
+        currentSession.reset(extractContentId(DEFAULT_URL));
         loadTargetUrl(DEFAULT_URL);
     }
 
@@ -162,7 +167,8 @@ public class MainActivity extends Activity {
         Button btnAssemble = makeButton("Собрать", ACCENT_AMBER);
         btnAssemble.setOnClickListener(v -> startFullCollectionAndAssemble());
         LinearLayout.LayoutParams assembleParams =
-                new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         assembleParams.leftMargin = 10;
         topBar.addView(btnAssemble, assembleParams);
 
@@ -227,20 +233,37 @@ public class MainActivity extends Activity {
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
             public boolean onConsoleMessage(ConsoleMessage consoleMessage) {
-                appendLog("JS: " + consoleMessage.message());
+                String msg = consoleMessage.message();
+                if (msg != null && (msg.contains("Failed to fetch") || msg.contains("streaming error"))) {
+                    currentSession.swFetchFailed.set(true);
+                }
+                appendLog("JS: " + msg);
                 return super.onConsoleMessage(consoleMessage);
             }
         });
 
         webView.setWebViewClient(new WebViewClient() {
             @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                return handleUrlOverride(view, request.getUrl().toString());
+            }
+
+            @Override
+            @SuppressWarnings("deprecation")
+            public boolean shouldOverrideUrlLoading(WebView view, String url) {
+                return handleUrlOverride(view, url);
+            }
+
+            @Override
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
                 super.onPageStarted(view, url, favicon);
-                String id = extractContentId(url);
-                if (id != null && !id.equals(currentSession.contentId)) {
-                    currentSession.reset(id);
+                if (url != null && (url.startsWith("http://") || url.startsWith("https://"))) {
+                    String id = extractContentId(url);
+                    if (id != null && !id.equals(currentSession.contentId)) {
+                        currentSession.reset(id);
+                    }
+                    injectMseHook(view);
                 }
-                injectMseHook(view);
             }
 
             @Override
@@ -260,10 +283,7 @@ public class MainActivity extends Activity {
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
                 injectMseHook(view);
-                view.evaluateJavascript(
-                        "(function(){const a=document.querySelector('audio');if(a&&a.paused){a.play().catch(()=>{});}})();",
-                        null
-                );
+                triggerAudioPlay(view);
             }
 
             @Override
@@ -275,6 +295,58 @@ public class MainActivity extends Activity {
                 return super.shouldInterceptRequest(view, request);
             }
         });
+    }
+
+    private boolean handleUrlOverride(WebView view, String url) {
+        if (url == null) return true;
+        if (url.startsWith("http://") || url.startsWith("https://")) {
+            return false;
+        }
+        appendLog("Blocked scheme: " + url);
+        String fallback = extractFallbackHttpsUrl(url);
+        if (fallback != null) {
+            appendLog("Redirect back to: " + fallback);
+            view.loadUrl(fallback);
+        } else if (currentSession.contentId != null) {
+            String songUrl = "https://suno.com/song/" + currentSession.contentId;
+            appendLog("Fallback song URL: " + songUrl);
+            view.loadUrl(songUrl);
+        }
+        return true;
+    }
+
+    private String extractFallbackHttpsUrl(String url) {
+        try {
+            Matcher m = Pattern.compile("(?:_ddl|_dl)=([^&]+)").matcher(url);
+            if (m.find()) {
+                String decoded = URLDecoder.decode(m.group(1), "UTF-8");
+                decoded = decoded.replaceFirst("^suno://", "https://");
+                if (decoded.startsWith("https://") || decoded.startsWith("http://")) {
+                    return decoded;
+                }
+            }
+            Uri uri = Uri.parse(url);
+            for (String key : new String[]{"_ddl", "_dl", "url", "redirect"}) {
+                String val = uri.getQueryParameter(key);
+                if (val != null) {
+                    val = val.replaceFirst("^suno://", "https://");
+                    if (val.startsWith("https://") || val.startsWith("http://")) {
+                        return val;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    private void triggerAudioPlay(WebView view) {
+        if (view == null) return;
+        view.evaluateJavascript(
+                "(function(){const a=document.querySelector('audio');"
+                        + "if(a){a.muted=false;if(a.paused){a.play().catch(()=>{});}}})();",
+                null
+        );
     }
 
     private void injectMseHook(WebView view) {
@@ -309,7 +381,7 @@ public class MainActivity extends Activity {
 
                     boolean enoughByManifest = expected > 0 && hasInit && received >= expected;
                     boolean enoughByHeuristic = expected <= 0 && hasInit && received >= 16
-                            && (elapsed > 25_000L && !currentSession.hasRecentChunk(4_000L));
+                            && (elapsed > 25_000L && !currentSession.hasRecentChunk(STALL_WINDOW_MS));
 
                     if (enoughByManifest || enoughByHeuristic) {
                         break;
@@ -324,15 +396,13 @@ public class MainActivity extends Activity {
                     final String progressText = "Сбор: " + received
                             + (expected > 0 ? ("/" + expected) : "")
                             + " чанков, init=" + (hasInit ? "OK" : "нет")
+                            + (currentSession.swFetchFailed.get() ? " [FETCH_ERR]" : "")
                             + " (" + (elapsed / 1000) + "с)";
                     mainHandler.post(() -> setStatus(progressText));
 
                     mainHandler.post(() -> {
                         injectMseHook(webView);
-                        webView.evaluateJavascript(
-                                "(function(){const a=document.querySelector('audio');if(a&&a.paused){a.play().catch(()=>{});}})();",
-                                null
-                        );
+                        triggerAudioPlay(webView);
                     });
 
                     Thread.sleep(POLL_INTERVAL_MS);
@@ -349,8 +419,8 @@ public class MainActivity extends Activity {
                     });
                 } else {
                     mainHandler.post(() -> {
-                        setStatus("Ошибка сборки: " + result.reason);
-                        appendLog("СБОРКА НЕ ПРОШЛА: " + result.reason);
+                        setStatus("Неполный/битый поток: " + result.reason);
+                        appendLog("СБОРКА ОТКЛОНЕНА: " + result.reason);
                     });
                 }
             } catch (InterruptedException ie) {
@@ -363,6 +433,16 @@ public class MainActivity extends Activity {
     }
 
     private AssembleResult assembleAndValidateCurrentSession() {
+        int received = currentSession.completedChunksCount();
+        int expected = currentSession.expectedSegmentCount.get();
+
+        if (currentSession.swFetchFailed.get() && received < MIN_CHUNKS_WHEN_FETCH_FAILED) {
+            return AssembleResult.fail("SW Failed to fetch, собрано всего " + received + " чанков");
+        }
+        if (expected > 0 && received < expected) {
+            return AssembleResult.fail("Собрано " + received + "/" + expected + " сегментов");
+        }
+
         File outDir = new File(getExternalFilesDir(null), "SunoDownloads");
         if (!outDir.exists() && !outDir.mkdirs()) {
             return AssembleResult.fail("Не удалось создать директорию вывода");
@@ -372,8 +452,7 @@ public class MainActivity extends Activity {
         File tempFile = new File(outDir, "track_" + id + ".part");
         File finalMp4 = new File(outDir, "track_" + id + ".mp4");
 
-        int totalChunks = currentSession.chunks.size();
-        if (totalChunks == 0 && currentSession.initBytes == null) {
+        if (received == 0 && currentSession.initBytes == null) {
             return AssembleResult.fail("Нет перехваченных MSE-буферов");
         }
 
@@ -393,18 +472,18 @@ public class MainActivity extends Activity {
             return AssembleResult.fail("Ошибка записи temp-файла: " + e.getMessage());
         }
 
-        if (!tempFile.exists() || tempFile.length() < 4096L) {
-            return AssembleResult.fail("Файл слишком мал (" + tempFile.length() + " Б)");
+        if (!tempFile.exists() || tempFile.length() < 512_000L) {
+            return AssembleResult.fail("Файл слишком мал для трека (" + tempFile.length() + " Б)");
         }
 
         String containerType = detectContainer(tempFile);
         if ("UNKNOWN".equals(containerType)) {
-            return AssembleResult.fail("Неизвестный заголовок контейнера (ожидался ftyp/moof/mdat/OggS)");
+            return AssembleResult.fail("Неизвестный заголовок контейнера");
         }
 
         int tracksCount = probeTracksCount(tempFile);
         if (tracksCount <= 0 && !"OGG_OPUS".equals(containerType)) {
-            appendLog("Предупреждение: MediaExtractor не увидел дорожек (возможно, неполный moov/segment набор).");
+            return AssembleResult.fail("MediaExtractor не нашёл дорожек в собранном контейнере");
         }
 
         if (finalMp4.exists() && !finalMp4.delete()) {
@@ -478,7 +557,9 @@ public class MainActivity extends Activity {
 
     private String extractContentId(String url) {
         if (url == null) return null;
-        Matcher m = Pattern.compile("([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})").matcher(url);
+        Matcher m = Pattern.compile(
+                "([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})")
+                .matcher(url);
         return m.find() ? m.group(1).toLowerCase(Locale.ROOT) : null;
     }
 
@@ -510,7 +591,8 @@ public class MainActivity extends Activity {
     public final class SunoBridge {
 
         @JavascriptInterface
-        public void onMseChunk(int chunkIdx, int partIdx, int totalParts, int totalLen, int isInit, String b64) {
+        public void onMseChunk(
+                int chunkIdx, int partIdx, int totalParts, int totalLen, int isInit, String b64) {
             try {
                 byte[] decoded = Base64.decode(b64, Base64.DEFAULT);
                 currentSession.acceptPart(chunkIdx, partIdx, totalParts, totalLen, isInit == 1, decoded);
@@ -533,6 +615,7 @@ public class MainActivity extends Activity {
         volatile long lastChunkTimeMs;
         volatile byte[] initBytes;
 
+        final AtomicBoolean swFetchFailed = new AtomicBoolean(false);
         final AtomicInteger expectedSegmentCount = new AtomicInteger(0);
         final ConcurrentHashMap<Integer, byte[]> chunks = new ConcurrentHashMap<>();
         private final ConcurrentHashMap<Integer, PartAssembler> pendingParts = new ConcurrentHashMap<>();
@@ -543,6 +626,7 @@ public class MainActivity extends Activity {
             this.durationSec = 0;
             this.lastChunkTimeMs = 0;
             this.initBytes = null;
+            this.swFetchFailed.set(false);
             this.expectedSegmentCount.set(0);
             this.chunks.clear();
             this.pendingParts.clear();
@@ -567,13 +651,15 @@ public class MainActivity extends Activity {
             }
         }
 
-        void acceptPart(int chunkIdx, int partIdx, int totalParts, int totalLen, boolean isInit, byte[] partBytes) {
+        void acceptPart(
+                int chunkIdx, int partIdx, int totalParts, int totalLen, boolean isInit, byte[] partBytes) {
             lastChunkTimeMs = System.currentTimeMillis();
             if (totalParts <= 1) {
                 storeCompletedChunk(chunkIdx, isInit, partBytes);
                 return;
             }
-            PartAssembler asm = pendingParts.computeIfAbsent(chunkIdx, k -> new PartAssembler(totalParts, totalLen));
+            PartAssembler asm =
+                    pendingParts.computeIfAbsent(chunkIdx, k -> new PartAssembler(totalParts, totalLen));
             asm.put(partIdx, partBytes);
             if (asm.isComplete()) {
                 pendingParts.remove(chunkIdx);
@@ -621,7 +707,8 @@ public class MainActivity extends Activity {
         }
 
         synchronized byte[] assemble() {
-            ByteArrayOutputStream baos = new ByteArrayOutputStream(Math.max(currentLen, expectedTotalLen));
+            ByteArrayOutputStream baos =
+                    new ByteArrayOutputStream(Math.max(currentLen, expectedTotalLen));
             for (byte[] p : parts.values()) {
                 baos.write(p, 0, p.length);
             }
