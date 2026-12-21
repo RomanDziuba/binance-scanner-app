@@ -1,9 +1,5 @@
 package com.sunodownload.version1;
 
-import java.util.*;
-import java.util.regex.*;
-import java.io.*;
-
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ClipData;
@@ -45,7 +41,6 @@ import android.widget.*;
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -53,7 +48,9 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -82,6 +79,7 @@ public class MainActivity extends Activity {
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final StringBuilder fullDumpBuffer = new StringBuilder();
+    private final StringBuilder uiLogBuffer = new StringBuilder();
     private volatile File lastDumpFile;
     private volatile boolean isBusy = false;
     private String lastPromptedClip = "";
@@ -89,7 +87,6 @@ public class MainActivity extends Activity {
     private final Object streamLock = new Object();
     private final List<String> interceptedAudioUrls = new ArrayList<>();
     private final List<String> interceptedMetaDump = new ArrayList<>();
-    private final List<String> oembedPayloads = new ArrayList<>();
     private volatile String lastPageTitle = "";
     private volatile String lastPageUrl = "";
     private volatile boolean pageFinishedFlag = false;
@@ -100,10 +97,8 @@ public class MainActivity extends Activity {
     private final List<String> savedNames = new ArrayList<>();
     private ArrayAdapter<String> filesAdapter;
 
-    private static final String[] USER_AGENTS = new String[] {
-        "Mozilla/5.0 (Linux; Android 13; Redmi Note 10 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36",
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
-    };
+    private static final String USER_AGENT =
+        "Mozilla/5.0 (Linux; Android 13; Redmi Note 10 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -151,7 +146,7 @@ public class MainActivity extends Activity {
         splash.addView(title);
 
         TextView badge = new TextView(this);
-        badge.setText("v19 • FULL FILE DUMP");
+        badge.setText("v19 • FULL DUMP & EME/MSE PROBE");
         badge.setTextColor(Color.parseColor("#FACC15"));
         badge.setTextSize(12f);
         badge.setTypeface(Typeface.DEFAULT_BOLD);
@@ -175,25 +170,37 @@ public class MainActivity extends Activity {
         splashView.animate()
             .alpha(0f)
             .setDuration(280)
-            .withEndAction(() -> splashView.setVisibility(View.GONE))
+            .withEndAction(() -> {
+                splashView.setVisibility(View.GONE);
+                handler.postDelayed(this::checkClipboardAndOfferDownload, 250);
+            })
             .start();
     }
 
     private Drawable createUkraineFlagDrawable(int widthPx, int heightPx) {
         return new Drawable() {
             private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
             @Override
             public void draw(Canvas canvas) {
                 Rect b = getBounds();
                 int w = b.width() > 0 ? b.width() : widthPx;
                 int h = b.height() > 0 ? b.height() : heightPx;
                 int halfH = h / 2;
+
                 paint.setStyle(Paint.Style.FILL);
                 paint.setColor(Color.parseColor("#0057B7"));
                 canvas.drawRect(b.left, b.top, b.left + w, b.top + halfH, paint);
+
                 paint.setColor(Color.parseColor("#FFD700"));
                 canvas.drawRect(b.left, b.top + halfH, b.left + w, b.top + h, paint);
+
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(3f);
+                paint.setColor(Color.parseColor("#334155"));
+                canvas.drawRect(b.left + 1.5f, b.top + 1.5f, b.left + w - 1.5f, b.top + h - 1.5f, paint);
             }
+
             @Override public void setAlpha(int alpha) { paint.setAlpha(alpha); }
             @Override public void setColorFilter(ColorFilter colorFilter) { paint.setColorFilter(colorFilter); }
             @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
@@ -229,14 +236,23 @@ public class MainActivity extends Activity {
         titleRow.addView(header);
         root.addView(titleRow);
 
+        TextView subHeader = new TextView(this);
+        subHeader.setText("Dziuba Roman 2026 • Full Dump Mode");
+        subHeader.setTextColor(Color.parseColor("#94A3B8"));
+        subHeader.setTextSize(11.5f);
+        subHeader.setGravity(Gravity.CENTER);
+        subHeader.setPadding(0, 0, 0, 14);
+        root.addView(subHeader);
+
         LinearLayout mainCard = createCard();
         root.addView(mainCard);
 
         mainCard.addView(createLabel("🔗 Ссылки на треки Suno:"));
         editLinks = createInput("");
         editLinks.setHint("https://suno.com/s/...");
-        editLinks.setMinLines(2);
-        editLinks.setMaxLines(5);
+        editLinks.setMinLines(3);
+        editLinks.setMaxLines(6);
+        editLinks.setGravity(Gravity.TOP);
         mainCard.addView(editLinks);
 
         LinearLayout row1 = new LinearLayout(this);
@@ -249,22 +265,22 @@ public class MainActivity extends Activity {
         btnPasteClipboard.setOnClickListener(v -> pasteFromClipboard(true));
         row1.addView(btnPasteClipboard);
 
-        btnCopyLog = createRoundButton("📄 Дамп", "#3730A3");
-        LinearLayout.LayoutParams lpMid = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.9f);
+        btnCopyLog = createRoundButton("📄 Дамп/Лог", "#3730A3");
+        LinearLayout.LayoutParams lpMid = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.95f);
         lpMid.setMargins(4, 0, 4, 0);
         btnCopyLog.setLayoutParams(lpMid);
-        btnCopyLog.setOnClickListener(v -> copyFullDumpToClipboard());
+        btnCopyLog.setOnClickListener(v -> copyDumpOrPathToClipboard());
         row1.addView(btnCopyLog);
 
         btnInfo = createRoundButton("ℹ️ Инфо", "#0369A1");
-        LinearLayout.LayoutParams lpInfo = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.9f);
+        LinearLayout.LayoutParams lpInfo = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.85f);
         lpInfo.setMargins(4, 0, 4, 0);
         btnInfo.setLayoutParams(lpInfo);
         btnInfo.setOnClickListener(v -> showInfoDialog());
         row1.addView(btnInfo);
 
         btnClear = createRoundButton("🗑 Очистить", "#334155");
-        LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.9f);
+        LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.85f);
         lp2.setMargins(4, 0, 0, 0);
         btnClear.setLayoutParams(lp2);
         btnClear.setOnClickListener(v -> {
@@ -274,12 +290,12 @@ public class MainActivity extends Activity {
         row1.addView(btnClear);
         mainCard.addView(row1);
 
-        btnDownloadAll = createRoundButton("⬇️ Вытянуть полный дамп (v19)", "#1D4ED8");
+        btnDownloadAll = createRoundButton("🕵️ Вытянуть полный дамп (v19)", "#1D4ED8");
         btnDownloadAll.setOnClickListener(v -> startBatchDownload());
         mainCard.addView(btnDownloadAll);
 
         statusView = new TextView(this);
-        statusView.setText("Статус: Готов к полному дампу");
+        statusView.setText("Статус: Готов к полному дампу 🕵️");
         statusView.setTextColor(Color.parseColor("#10B981"));
         statusView.setTextSize(12f);
         statusView.setTypeface(Typeface.DEFAULT_BOLD);
@@ -288,7 +304,7 @@ public class MainActivity extends Activity {
         mainCard.addView(statusView);
 
         logView = new TextView(this);
-        logView.setText("Сводка: пусто");
+        logView.setText("Лог: пуст (полный дамп сохраняется в Download/Suno_Songs/dump_*.txt)");
         logView.setTextColor(Color.parseColor("#CBD5E1"));
         logView.setTextSize(10.5f);
         logView.setTypeface(Typeface.MONOSPACE);
@@ -306,48 +322,114 @@ public class MainActivity extends Activity {
         root.addView(playerCard);
 
         nowPlayingView = new TextView(this);
-        nowPlayingView.setText("▶️ Нажмите на сохранённый трек в списке ниже");
+        nowPlayingView.setText("▶️ Проверенные открытые треки");
         nowPlayingView.setTextColor(Color.parseColor("#F8FAFC"));
         nowPlayingView.setTextSize(13f);
+        nowPlayingView.setTypeface(Typeface.DEFAULT_BOLD);
+        nowPlayingView.setPadding(0, 0, 0, 10);
         playerCard.addView(nowPlayingView);
 
         audioSeekBar = new SeekBar(this);
+        audioSeekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                if (fromUser && mediaPlayer != null) mediaPlayer.seekTo(progress);
+            }
+            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
+            @Override public void onStopTrackingTouch(SeekBar seekBar) {}
+        });
         playerCard.addView(audioSeekBar);
 
         LinearLayout pRow = new LinearLayout(this);
         pRow.setOrientation(LinearLayout.HORIZONTAL);
+        pRow.setPadding(0, 10, 0, 10);
+
         btnPlayPause = createRoundButton("⏯ Играть / Пауза", "#0F766E");
-        btnStop = createRoundButton("⏹ Стоп", "#991B1B");
+        LinearLayout.LayoutParams plp1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        plp1.setMargins(0, 0, 8, 0);
+        btnPlayPause.setLayoutParams(plp1);
+        btnPlayPause.setOnClickListener(v -> togglePlayPause());
         pRow.addView(btnPlayPause);
+
+        btnStop = createRoundButton("⏹ Стоп", "#991B1B");
+        LinearLayout.LayoutParams plp2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        plp2.setMargins(8, 0, 0, 0);
+        btnStop.setLayoutParams(plp2);
+        btnStop.setOnClickListener(v -> stopAudio());
         pRow.addView(btnStop);
         playerCard.addView(pRow);
 
         filesListView = new ListView(this);
         filesListView.setLayoutParams(new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 360));
-        filesAdapter = new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, savedNames);
+        filesAdapter = new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, savedNames) {
+            @Override
+            public View getView(int position, View convertView, android.view.ViewGroup parent) {
+                View v = super.getView(position, convertView, parent);
+                TextView tv = v.findViewById(android.R.id.text1);
+                if (tv != null) {
+                    tv.setTextColor(Color.parseColor("#E2E8F0"));
+                    tv.setTextSize(12f);
+                }
+                v.setBackgroundColor(Color.parseColor("#1E1E1E"));
+                return v;
+            }
+        };
         filesListView.setAdapter(filesAdapter);
-        filesListView.setOnItemClickListener((p, v, pos, id) -> {
-            if (pos >= 0 && pos < savedFiles.size()) playAudioFile(savedFiles.get(pos));
+        filesListView.setOnItemClickListener((parent, view, position, id) -> {
+            if (position >= 0 && position < savedFiles.size()) playAudioFile(savedFiles.get(position));
         });
         playerCard.addView(filesListView);
     }
 
     private void showInfoDialog() {
         ScrollView infoScroll = new ScrollView(this);
+        infoScroll.setBackgroundColor(Color.parseColor("#141414"));
+
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(24, 20, 24, 20);
+        box.setPadding(28, 24, 28, 24);
         infoScroll.addView(box);
 
-        TextView t = new TextView(this);
-        t.setText(
+        LinearLayout headRow = new LinearLayout(this);
+        headRow.setOrientation(LinearLayout.HORIZONTAL);
+        headRow.setGravity(Gravity.CENTER_VERTICAL);
+        headRow.setPadding(0, 0, 0, 14);
+
+        ImageView flag = new ImageView(this);
+        flag.setImageDrawable(createUkraineFlagDrawable(60, 40));
+        LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(78, 52);
+        flp.setMargins(0, 0, 12, 0);
+        flag.setLayoutParams(flp);
+        headRow.addView(flag);
+
+        TextView title = new TextView(this);
+        title.setText("Suno download master\nDziuba Roman • 2026");
+        title.setTextColor(Color.parseColor("#38BDF8"));
+        title.setTextSize(16f);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        headRow.addView(title);
+        box.addView(headRow);
+
+        TextView uaText = new TextView(this);
+        uaText.setText(
             "Suno download master, розробник Дзюба Роман, 2026.\n" +
             "Сподіваюсь Вам сподобався цей додаток! Він абсолютно безкоштовний!\n" +
-            "Якщо є бажання, то ви завжди можете подякувати!)))\n\n" +
-            "Suno download master, developer Dziuba Roman, 2026."
+            "Якщо є бажання, то ви завжди можете подякувати!)))"
         );
-        t.setTextColor(Color.parseColor("#F8FAFC"));
-        box.addView(t);
+        uaText.setTextColor(Color.parseColor("#F8FAFC"));
+        uaText.setTextSize(13f);
+        uaText.setPadding(0, 0, 0, 14);
+        box.addView(uaText);
+
+        TextView enText = new TextView(this);
+        enText.setText(
+            "Suno download master, developer Dziuba Roman, 2026.\n" +
+            "I hope you liked this app! It is completely free!\n" +
+            "If you wish, you can always say thank you!)))"
+        );
+        enText.setTextColor(Color.parseColor("#CBD5E1"));
+        enText.setTextSize(12.5f);
+        enText.setPadding(0, 0, 0, 16);
+        box.addView(enText);
 
         box.addView(createCardCopyButton("4441111079514034   ₴ (ГРН)", "4441111079514034", "#0F766E"));
         box.addView(createCardCopyButton("4874100087586429   $ (USD)", "4874100087586429", "#1D4ED8"));
@@ -374,26 +456,22 @@ public class MainActivity extends Activity {
         ws.setDomStorageEnabled(true);
         ws.setMediaPlaybackRequiresUserGesture(false);
         ws.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
-        ws.setUserAgentString(USER_AGENTS[0]);
+        ws.setUserAgentString(USER_AGENT);
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true);
 
         wv.addJavascriptInterface(new Object() {
             @JavascriptInterface
-            public void onAudioFound(String foundUrl) {
-                if (foundUrl != null && foundUrl.startsWith("http")) addAudioCandidate(foundUrl);
-            }
-
-            @JavascriptInterface
-            public void onInterceptField(String fieldName, String detail) {
+            public void onDumpLine(String tag, String detail) {
                 synchronized (streamLock) {
-                    String line = fieldName + "=" + (detail != null ? detail : "");
-                    if (interceptedMetaDump.size() < 400) interceptedMetaDump.add(line);
-                    if ("oembed_body".equals(fieldName) && detail != null) oembedPayloads.add(detail);
+                    String line = "[" + tag + "] " + (detail != null ? detail : "");
+                    if (interceptedMetaDump.size() < 400) {
+                        interceptedMetaDump.add(line);
+                    }
                 }
                 if (detail != null) extractUrlsFromText(detail);
             }
-        }, "SunoBridge");
+        }, "SunoDump");
 
         wv.setWebViewClient(new WebViewClient() {
             @Override
@@ -401,28 +479,58 @@ public class MainActivity extends Activity {
                 super.onPageStarted(view, url, favicon);
                 view.evaluateJavascript(
                     "(function() { " +
-                    "  if (window.__sunoHookV19) return; window.__sunoHookV19 = true; " +
-                    "  function send(k, v) { try { if (window.SunoBridge) window.SunoBridge.onInterceptField(k, String(v||'')); } catch(e) {} } " +
+                    "  if (window.__sunoDumpV19) return; window.__sunoDumpV19 = true; " +
+                    "  function log(k, v) { try { if (window.SunoDump) window.SunoDump.onDumpLine(k, String(v||'')); } catch(e) {} } " +
+                    "  log('cookie_js', document.cookie || ''); " +
+                    "  if (window.URL && window.URL.createObjectURL) { " +
+                    "    var origU = window.URL.createObjectURL; " +
+                    "    window.URL.createObjectURL = function(obj) { var r = origU.call(this, obj); log('blob_create', (obj && obj.type ? obj.type : '') + ' -> ' + r); return r; }; " +
+                    "  } " +
                     "  var origFetch = window.fetch; " +
                     "  if (origFetch) { " +
                     "    window.fetch = function(input, init) { " +
                     "      var u = typeof input === 'string' ? input : (input && input.url ? input.url : ''); " +
+                    "      log('fetch_url', u); " +
                     "      return origFetch.apply(this, arguments).then(function(resp) { " +
                     "        try { " +
-                    "          var hdrs = []; resp.headers.forEach(function(val, key){ hdrs.push(key+'='+val); }); " +
-                    "          send('fetch_hdr[' + resp.status + ']', u + ' | ' + hdrs.join(';')); " +
-                    "          if (u.indexOf('oembed') !== -1 || u.indexOf('/api/') !== -1) { " +
-                    "            resp.clone().text().then(function(t){ if (t) send('oembed_body', u + ' :: ' + t.slice(0, 8000)); }).catch(function(){}); " +
+                    "          var h = []; resp.headers.forEach(function(val, key){ h.push(key+'='+val); }); " +
+                    "          log('fetch_resp['+resp.status+']', u + ' | ' + h.join('; ')); " +
+                    "          if (u.indexOf('oembed') !== -1 || u.indexOf('/api/') !== -1 || u.indexOf('m3u8') !== -1 || u.indexOf('mpd') !== -1) { " +
+                    "            resp.clone().text().then(function(t){ log('fetch_body', u + ' => ' + t.slice(0, 6000)); }).catch(function(){}); " +
                     "          } " +
                     "        } catch(e) {} " +
                     "        return resp; " +
                     "      }); " +
                     "    }; " +
                     "  } " +
+                    "  var origOpen = XMLHttpRequest.prototype.open; " +
+                    "  XMLHttpRequest.prototype.open = function(m, u) { this.__u = u; log('xhr_open', m + ' ' + u); return origOpen.apply(this, arguments); }; " +
+                    "  var origSend = XMLHttpRequest.prototype.send; " +
+                    "  XMLHttpRequest.prototype.send = function() { " +
+                    "    this.addEventListener('loadend', function() { " +
+                    "      try { " +
+                    "        var u = this.responseURL || this.__u || ''; " +
+                    "        log('xhr_end['+this.status+']', u + ' | ' + this.getAllResponseHeaders()); " +
+                    "        if (u.indexOf('oembed') !== -1 || u.indexOf('/api/') !== -1 || u.indexOf('m3u8') !== -1) { " +
+                    "          log('xhr_body', u + ' => ' + String(this.responseText||'').slice(0, 6000)); " +
+                    "        } " +
+                    "      } catch(e) {} " +
+                    "    }); " +
+                    "    return origSend.apply(this, arguments); " +
+                    "  }; " +
                     "  if (window.MediaSource && MediaSource.prototype.addSourceBuffer) { " +
                     "    var origSB = MediaSource.prototype.addSourceBuffer; " +
-                    "    MediaSource.prototype.addSourceBuffer = function(mime) { send('mse_mime', mime); return origSB.apply(this, arguments); }; " +
+                    "    MediaSource.prototype.addSourceBuffer = function(mime) { log('mse_addSB', mime); var sb = origSB.apply(this, arguments); " +
+                    "      var origAB = sb.appendBuffer; sb.appendBuffer = function(buf){ log('mse_append', mime + ' bytes=' + (buf && buf.byteLength ? buf.byteLength : 0)); return origAB.apply(this, arguments); }; return sb; }; " +
                     "  } " +
+                    "  if (navigator.requestMediaKeySystemAccess) { " +
+                    "    var origMK = navigator.requestMediaKeySystemAccess.bind(navigator); " +
+                    "    navigator.requestMediaKeySystemAccess = function(ks, cfg) { log('eme_key_system', ks + ' | ' + JSON.stringify(cfg||[])); return origMK(ks, cfg); }; " +
+                    "  } " +
+                    "  document.addEventListener('encrypted', function(e){ log('media_encrypted', e.initDataType || 'unknown'); }, true); " +
+                    "  document.addEventListener('waitingforkey', function(){ log('media_waitingforkey', '1'); }, true); " +
+                    "  var origPlay = HTMLMediaElement.prototype.play; " +
+                    "  HTMLMediaElement.prototype.play = function() { log('media_play', 'src=' + (this.currentSrc || this.src || '') + ' encrypted=' + !!this.mediaKeys); return origPlay.apply(this, arguments); }; " +
                     "})();",
                     null
                 );
@@ -432,9 +540,10 @@ public class MainActivity extends Activity {
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 if (request != null && request.getUrl() != null) {
                     String u = request.getUrl().toString();
+                    Map<String, String> rh = request.getRequestHeaders();
                     synchronized (streamLock) {
                         if (interceptedMetaDump.size() < 400) {
-                            interceptedMetaDump.add("req: " + u + " | hdr=" + request.getRequestHeaders());
+                            interceptedMetaDump.add("[req] " + request.getMethod() + " " + u + " | hdr=" + (rh != null ? rh.toString() : "{}"));
                         }
                     }
                     inspectPotentialAudioUrl(u);
@@ -452,11 +561,20 @@ public class MainActivity extends Activity {
                 }
                 view.evaluateJavascript(
                     "(function() { " +
+                    "  function log(k, v) { try { if (window.SunoDump) window.SunoDump.onDumpLine(k, String(v||'')); } catch(e) {} } " +
+                    "  var media = document.querySelectorAll('audio, video, source'); " +
+                    "  for (var i=0; i<media.length; i++) log('dom_media_'+i, media[i].tagName + ' src=' + (media[i].currentSrc || media[i].src || '')); " +
                     "  var nd = document.getElementById('__NEXT_DATA__'); " +
-                    "  if (nd && window.SunoBridge) window.SunoBridge.onInterceptField('__NEXT_DATA__', nd.textContent.slice(0, 12000)); " +
+                    "  if (nd) log('next_data', nd.textContent.slice(0, 8000)); " +
                     "  var html = document.documentElement ? document.documentElement.outerHTML : ''; " +
-                    "  var m = html.match(/https?:\\/\\/[^\"'\\s<>\\\\]+/gi); " +
-                    "  if (m && window.SunoBridge) { for (var j=0; j<Math.min(m.length, 300); j++) window.SunoBridge.onAudioFound(m[j].replace(/\\\\u002F/g, '/')); } " +
+                    "  var urls = html.match(/https?:\\/\\/[^\"'\\s<>\\\\]+/gi) || []; " +
+                    "  var uniq = Array.from(new Set(urls)).slice(0, 200); " +
+                    "  log('html_urls', uniq.join(' ; ')); " +
+                    "  var btns = document.querySelectorAll('button, [role=\"button\"]'); " +
+                    "  for (var b=0; b<btns.length; b++) { " +
+                    "    var al = (btns[b].getAttribute('aria-label') || '').toLowerCase(); " +
+                    "    if (al.indexOf('play') !== -1 || al.indexOf('воспроизв') !== -1) { try { btns[b].click(); log('auto_click', al); } catch(e) {} } " +
+                    "  } " +
                     "})();",
                     null
                 );
@@ -467,8 +585,10 @@ public class MainActivity extends Activity {
     private void inspectPotentialAudioUrl(String url) {
         if (url == null) return;
         String low = url.toLowerCase(Locale.ROOT);
-        if (low.endsWith(".css") || low.endsWith(".png") || low.endsWith(".jpg") || low.endsWith(".webp") || low.endsWith(".woff2")) return;
-        if (low.contains(".mp3") || low.contains(".m4a") || low.contains(".m3u8") || low.contains("cloudfront.net") || low.contains("suno.ai") || low.contains("oembed")) {
+        if (low.endsWith(".css") || low.endsWith(".png") || low.endsWith(".jpg") || low.endsWith(".jpeg")
+            || low.endsWith(".webp") || low.endsWith(".woff2")) return;
+        if (low.contains(".mp3") || low.contains(".m4a") || low.contains(".m3u8") || low.contains(".mpd")
+            || low.contains("cloudfront.net") || low.contains("suno.ai") || low.contains("oembed") || low.contains("clip")) {
             addAudioCandidate(url);
         }
     }
@@ -479,18 +599,43 @@ public class MainActivity extends Activity {
         }
     }
 
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (splashView == null || splashView.getVisibility() == View.GONE) {
+            handler.postDelayed(this::checkClipboardAndOfferDownload, 350);
+        }
+    }
+
+    private void checkClipboardAndOfferDownload() {
+        if (isBusy) return;
+        List<String> links = extractSunoLinks(getClipboardText());
+        if (links.isEmpty()) return;
+        String joined = String.join("\n", links);
+        if (joined.equals(lastPromptedClip)) return;
+        lastPromptedClip = joined;
+
+        new AlertDialog.Builder(this)
+            .setTitle("🎵 Найдена ссылка Suno")
+            .setMessage(joined + "\n\nСнять полный дамп v19?")
+            .setPositiveButton("Дамп", (d, w) -> { editLinks.setText(joined); startBatchDownload(); })
+            .setNeutralButton("Только вставить", (d, w) -> editLinks.setText(joined))
+            .setNegativeButton("Отмена", null)
+            .show();
+    }
+
     private void pasteFromClipboard(boolean ask) {
         List<String> links = extractSunoLinks(getClipboardText());
-        if (!links.isEmpty()) {
-            editLinks.setText(String.join("\n", links));
-            if (ask) startBatchDownload();
-        }
+        if (links.isEmpty()) { Toast.makeText(this, "Ссылок suno.com не найдено", Toast.LENGTH_SHORT).show(); return; }
+        String joined = String.join("\n", links);
+        editLinks.setText(joined);
+        if (ask) startBatchDownload();
     }
 
     private String getClipboardText() {
         try {
             ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-            if (cm != null && cm.hasPrimaryClip()) {
+            if (cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip().getItemCount() > 0) {
                 CharSequence cs = cm.getPrimaryClip().getItemAt(0).coerceToText(this);
                 return cs != null ? cs.toString() : "";
             }
@@ -499,48 +644,53 @@ public class MainActivity extends Activity {
     }
 
     private List<String> extractSunoLinks(String text) {
-        Set<String> out = new LinkedHashSet<>();
+        Set<String> unique = new LinkedHashSet<>();
         if (text == null) return new ArrayList<>();
         Matcher m = Pattern.compile("https?://(?:www\\.)?suno\\.com/(?:s/[A-Za-z0-9_-]+|song/[0-9a-fA-F-]{36})", Pattern.CASE_INSENSITIVE).matcher(text);
-        while (m.find()) out.add(m.group(0));
-        return new ArrayList<>(out);
+        while (m.find()) unique.add(m.group(0));
+        return new ArrayList<>(unique);
     }
 
     private void startBatchDownload() {
         if (isBusy) return;
         List<String> links = extractSunoLinks(editLinks.getText().toString());
-        if (links.isEmpty()) {
-            Toast.makeText(this, "Вставьте ссылку Suno", Toast.LENGTH_SHORT).show();
-            return;
-        }
+        if (links.isEmpty()) { Toast.makeText(this, "Вставьте ссылку Suno", Toast.LENGTH_LONG).show(); return; }
+
         isBusy = true;
         btnDownloadAll.setEnabled(false);
         clearDump();
         appendDump("=== SUNO DOWNLOAD MASTER v19 FULL DUMP ===");
+        statusView.setText("Статус: 🕵️ Сбор полного дампа...");
 
         new Thread(() -> {
-            int ok = 0;
-            for (String link : links) {
-                if (resolveAndDumpSingle(link)) ok++;
+            Set<String> deadHosts = new HashSet<>();
+            Set<String> seenSignatures = new HashSet<>();
+            int okCount = 0;
+
+            for (String rawUrl : links) {
+                if (collectFullDumpForUrl(rawUrl, deadHosts, seenSignatures)) okCount++;
             }
-            File dumpFile = writeFullDumpToDisk();
-            final int finalOk = ok;
-            final File finalDump = dumpFile;
+
+            File dumpFile = writeDumpFile(links.get(0));
+            lastDumpFile = dumpFile;
+            final int finalOk = okCount;
+            final String pathMsg = dumpFile != null ? dumpFile.getAbsolutePath() : "не записан";
+
             handler.post(() -> {
                 isBusy = false;
                 btnDownloadAll.setEnabled(true);
                 refreshSavedFiles();
-                statusView.setText(finalOk > 0 ? "Статус: ✅ Готово (" + finalOk + ")" : "Статус: 🔒 Поток закрыт, дамп сохранён");
-                logView.setText("Дамп: " + (finalDump != null ? finalDump.getAbsolutePath() : "ошибка записи") + "\nНажмите «📄 Дамп» для копирования.");
+                statusView.setText(finalOk > 0
+                    ? ("Статус: ✅ Открытый трек сохранён | Дамп: " + pathMsg)
+                    : ("Статус: 🔒 Прямого открытого потока нет | Дамп: " + pathMsg));
             });
         }).start();
     }
 
-    private boolean resolveAndDumpSingle(String inputUrl) {
+    private boolean collectFullDumpForUrl(String inputUrl, Set<String> deadHosts, Set<String> seenSignatures) {
         synchronized (streamLock) {
             interceptedAudioUrls.clear();
             interceptedMetaDump.clear();
-            oembedPayloads.clear();
             lastPageTitle = "";
             lastPageUrl = "";
             pageFinishedFlag = false;
@@ -549,177 +699,249 @@ public class MainActivity extends Activity {
         String resolvedUrl = inputUrl;
         String htmlBody = "";
         try {
-            HttpURLConnection conn = openGet(inputUrl, USER_AGENTS[0], null);
+            HttpURLConnection conn = openGet(inputUrl, null);
             int code = conn.getResponseCode();
             if (conn.getURL() != null) resolvedUrl = conn.getURL().toString();
             if (code == 200) htmlBody = readStream(conn.getInputStream());
             conn.disconnect();
-            appendDump("Page HTTP " + code + " -> " + resolvedUrl);
+            appendDump("PAGE HTTP " + code + " -> " + resolvedUrl);
         } catch (Exception e) {
-            appendDump("Page err: " + e.getMessage());
+            appendDump("PAGE ERR: " + e.getMessage());
         }
 
-        final String pageUrl = resolvedUrl;
-        handler.post(() -> bgWebView.loadUrl(pageUrl));
+        final String target = resolvedUrl;
+        handler.post(() -> bgWebView.loadUrl(target));
 
-        long deadline = System.currentTimeMillis() + 8500L;
+        long deadline = System.currentTimeMillis() + 9000L;
         while (System.currentTimeMillis() < deadline) {
             try { Thread.sleep(500); } catch (InterruptedException ignored) {}
-            synchronized (streamLock) {
-                if (pageFinishedFlag && !oembedPayloads.isEmpty()) break;
-            }
         }
 
         String songId = extractUuid(resolvedUrl);
         if (songId == null) songId = extractUuid(htmlBody);
-        String title = extractMetaContent(htmlBody, "og:title");
-        if (title == null) title = "Suno_" + (songId != null ? songId.substring(0, 8) : "track");
+        appendDump("SONG_ID=" + songId);
 
-        synchronized (streamLock) {
-            appendDump("META_COUNT=" + interceptedMetaDump.size());
-            for (int i = 0; i < interceptedMetaDump.size(); i++) {
-                appendDump("  M[" + i + "] " + interceptedMetaDump.get(i));
-            }
-            appendDump("OEMBED_COUNT=" + oembedPayloads.size());
-            for (String p : oembedPayloads) appendDump("  OEMBED: " + p);
-        }
-
-        // Прямой запрос oEmbed для фиксации полного ответа API
+        // Явный запрос oEmbed с выводом тела
         if (songId != null) {
             String oembedUrl = "https://studio-api-prod.suno.com/api/oembed?url=https%3A%2F%2Fsuno.com%2Fsong%2F" + songId;
-            try {
-                HttpURLConnection c = openGet(oembedUrl, USER_AGENTS[0], null);
-                int code = c.getResponseCode();
-                String body = readStream(code >= 200 && code < 300 ? c.getInputStream() : c.getErrorStream());
-                c.disconnect();
-                appendDump("DIRECT_OEMBED HTTP " + code + ": " + body);
-            } catch (Exception e) {
-                appendDump("DIRECT_OEMBED ERR: " + e.getMessage());
-            }
+            probeAndDump(oembedUrl, resolvedUrl, null, deadHosts, seenSignatures, true);
         }
 
-        Set<String> deadHosts = new HashSet<>();
-        Set<String> seenEtags = new HashSet<>();
+        synchronized (streamLock) {
+            appendDump("--- WEBVIEW / INTERCEPT DUMP (" + interceptedMetaDump.size() + ") ---");
+            for (String line : interceptedMetaDump) appendDump(line);
+        }
+
+        // Проверка уникальных кандидатов без спама по мёртвым хостам
         Set<String> candidates = new LinkedHashSet<>();
         if (songId != null) {
-            candidates.add("https://cdn1.suno.ai/" + songId + ".mp3");
-            candidates.add("https://cdn2.suno.ai/" + songId + ".mp3");
             candidates.add("https://d2lwuy8qc234o3.cloudfront.net/1/clip/" + songId + ".m4a");
             candidates.add("https://d2lwuy8qc234o3.cloudfront.net/2/clip/" + songId + ".m4a");
             candidates.add("https://d2lwuy8qc234o3.cloudfront.net/3/clip/" + songId + ".m4a");
+            candidates.add("https://cdn1.suno.ai/" + songId + ".mp3");
+            candidates.add("https://cdn2.suno.ai/" + songId + ".mp3");
+        }
+        synchronized (streamLock) {
+            for (String u : interceptedAudioUrls) {
+                String low = u.toLowerCase(Locale.ROOT);
+                if (low.contains("song-showcase") || low.contains("sil-100.mp3")) continue;
+                if (low.contains(".m3u8") || low.contains(".mpd") || low.contains("clip") || low.contains("audio")) {
+                    candidates.add(u);
+                }
+            }
         }
 
-        String mp3Name = sanitizeFileName(title) + "_" + (songId != null ? songId.substring(0, 6) : "dump") + ".mp3";
-        int idx = 0;
+        String safeTitle = sanitizeFileName(extractMetaContent(htmlBody, "og:title"));
+        String mp3Name = safeTitle + "_" + (songId != null ? songId.substring(0, 6) : "track") + ".mp3";
+
         for (String u : candidates) {
-            idx++;
-            String host = new URL(u).getHost();
-            if (deadHosts.contains(host)) continue;
-            try {
-                HttpURLConnection conn = openGet(u, USER_AGENTS[idx % USER_AGENTS.length], null);
-                conn.setRequestProperty("Referer", resolvedUrl);
-                int code = conn.getResponseCode();
-                String ct = conn.getContentType();
-                String etag = conn.getHeaderField("ETag");
-                String key = (etag != null ? etag : "") + ":" + conn.getContentLengthLong();
-                byte[] bytes = readAllBytes(code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream());
-                conn.disconnect();
-
-                appendDump("[" + idx + "] HTTP " + code + " CT=" + ct + " " + bytes.length + "B HEX64=" + bytesToHex(bytes, 64) + " URL=" + u);
-                if (etag != null && seenEtags.contains(key)) {
-                    appendDump("  DUP_ETAG_SKIP");
-                    continue;
-                }
-                if (etag != null) seenEtags.add(key);
-
-                if (bytes.length >= MIN_TRACK_BYTES && !"text/html".equalsIgnoreCase(ct)) {
-                    File tmp = writeTemp(mp3Name, bytes);
-                    String chk = checkAudio(tmp);
-                    appendDump("  CHECK: " + chk);
-                    if (chk.startsWith("OK")) {
-                        publishVerifiedAudio(mp3Name, bytes, "audio/mpeg");
-                        return true;
-                    } else if (tmp != null) {
-                        tmp.delete();
-                    }
-                }
-            } catch (Exception e) {
-                if (String.valueOf(e.getMessage()).contains("No address associated with hostname")) {
-                    deadHosts.add(host);
-                }
-                appendDump("[" + idx + "] ERR " + e.getMessage() + " | " + u);
+            if (probeAndDump(u, resolvedUrl, mp3Name, deadHosts, seenSignatures, false)) {
+                return true;
             }
         }
         return false;
     }
 
-    private File writeFullDumpToDisk() {
+    private boolean probeAndDump(String urlStr, String referer, String outMp3Name,
+                                 Set<String> deadHosts, Set<String> seenSignatures, boolean dumpBodyText) {
         try {
-            File dir = new File(getFilesDir(), "Suno_Songs");
-            if (!dir.exists()) dir.mkdirs();
-            File f = new File(dir, "dump_v19_" + System.currentTimeMillis() + ".txt");
-            try (FileOutputStream fos = new FileOutputStream(f, false)) {
-                fos.write(fullDumpBuffer.toString().getBytes(StandardCharsets.UTF_8));
+            URL u = new URL(urlStr);
+            String host = u.getHost();
+            if (deadHosts.contains(host)) return false;
+
+            HttpURLConnection conn = openGet(urlStr, referer);
+            int code = conn.getResponseCode();
+            String ct = conn.getContentType();
+            Map<String, List<String>> hdrs = conn.getHeaderFields();
+            Map<String, String> flat = new LinkedHashMap<>();
+            if (hdrs != null) {
+                for (Map.Entry<String, List<String>> e : hdrs.entrySet()) {
+                    flat.put(e.getKey() != null ? e.getKey() : "status", String.join(",", e.getValue()));
+                }
             }
-            lastDumpFile = f;
-            return f;
+
+            InputStream in = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream();
+            byte[] data = new byte[0];
+            if (in != null) {
+                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                byte[] buf = new byte[32768];
+                int n;
+                while ((n = in.read(buf)) != -1) baos.write(buf, 0, n);
+                data = baos.toByteArray();
+                in.close();
+            }
+            conn.disconnect();
+
+            String etag = flat.get("ETag") != null ? flat.get("ETag") : "";
+            String sig = host + "|" + code + "|" + data.length + "|" + etag;
+            if (!dumpBodyText && seenSignatures.contains(sig)) return false;
+            seenSignatures.add(sig);
+
+            appendDump("PROBE HTTP " + code + " CT=" + ct + " LEN=" + data.length + " HEX32=" + bytesToHex(data, 32));
+            appendDump("  URL: " + urlStr);
+            appendDump("  HDR: " + flat);
+
+            if (dumpBodyText && data.length > 0 && data.length < 120000) {
+                appendDump("  BODY: " + new String(data, StandardCharsets.UTF_8));
+            }
+
+            if (outMp3Name != null && data.length >= MIN_TRACK_BYTES && !"text/html".equalsIgnoreCase(ct)) {
+                File tmp = new File(new File(getFilesDir(), "Suno_Songs"), outMp3Name);
+                tmp.getParentFile().mkdirs();
+                try (FileOutputStream fos = new FileOutputStream(tmp, false)) { fos.write(data); }
+                if (inspectWithMediaExtractorAndPlayer(tmp).startsWith("OK")) {
+                    publishVerifiedAudio(outMp3Name, data, "audio/mpeg");
+                    appendDump("  SAVED VERIFIED OPEN AUDIO -> " + outMp3Name);
+                    return true;
+                } else {
+                    tmp.delete();
+                }
+            }
         } catch (Exception e) {
-            return null;
+            String msg = e.getMessage() != null ? e.getMessage() : "";
+            if (msg.contains("No address associated with hostname")) {
+                try {
+                    String h = new URL(urlStr).getHost();
+                    if (deadHosts.add(h)) appendDump("DEAD_HOST " + h);
+                } catch (Exception ignored) {}
+            } else {
+                appendDump("PROBE_ERR " + urlStr + " => " + msg);
+            }
         }
+        return false;
     }
 
-    private void copyFullDumpToClipboard() {
-        String text = fullDumpBuffer.toString();
-        if (lastDumpFile != null && lastDumpFile.exists()) {
-            try (InputStream is = new FileInputStream(lastDumpFile)) {
-                text = new String(readAllBytes(is), StandardCharsets.UTF_8);
-            } catch (Exception ignored) {}
-        }
-        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-        if (cm != null && !text.isEmpty()) {
-            cm.setPrimaryClip(ClipData.newPlainText("Suno v19 Full Dump", text));
-            Toast.makeText(this, "Полный дамп скопирован (" + text.length() + " симв.)", Toast.LENGTH_SHORT).show();
-        }
+    private File writeDumpFile(String rawUrl) {
+        String ts = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
+        String id = extractUuid(rawUrl);
+        String name = "dump_" + (id != null ? id.substring(0, 8) : "suno") + "_" + ts + ".txt";
+        byte[] bytes = fullDumpBuffer.toString().getBytes(StandardCharsets.UTF_8);
+
+        File appDump = new File(new File(getFilesDir(), "Suno_Songs"), name);
+        appDump.getParentFile().mkdirs();
+        try (FileOutputStream fos = new FileOutputStream(appDump, false)) { fos.write(bytes); } catch (Exception ignored) {}
+
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ContentResolver resolver = getContentResolver();
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.Downloads.DISPLAY_NAME, name);
+                values.put(MediaStore.Downloads.MIME_TYPE, "text/plain");
+                values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Suno_Songs");
+                values.put(MediaStore.Downloads.IS_PENDING, 1);
+                Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                if (uri != null) {
+                    try (OutputStream os = resolver.openOutputStream(uri)) { if (os != null) os.write(bytes); }
+                    values.clear();
+                    values.put(MediaStore.Downloads.IS_PENDING, 0);
+                    resolver.update(uri, values, null, null);
+                }
+            }
+        } catch (Exception ignored) {}
+        return appDump;
     }
 
-    private void appendDump(String line) {
-        fullDumpBuffer.append(line).append('\n');
-    }
-
-    private void clearDump() {
-        fullDumpBuffer.setLength(0);
-        logView.setText("Сводка: пусто");
-    }
-
-    private HttpURLConnection openGet(String urlStr, String ua, String range) throws Exception {
+    private HttpURLConnection openGet(String urlStr, String referer) throws Exception {
         HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
         conn.setRequestMethod("GET");
         conn.setInstanceFollowRedirects(true);
         conn.setConnectTimeout(15000);
-        conn.setReadTimeout(35000);
-        conn.setRequestProperty("User-Agent", ua);
+        conn.setReadTimeout(30000);
+        conn.setRequestProperty("User-Agent", USER_AGENT);
         conn.setRequestProperty("Accept", "*/*");
-        if (range != null) conn.setRequestProperty("Range", range);
+        if (referer != null) conn.setRequestProperty("Referer", referer);
+        String cookies = CookieManager.getInstance().getCookie(urlStr);
+        if (cookies != null && !cookies.isEmpty()) conn.setRequestProperty("Cookie", cookies);
         return conn;
     }
 
-    private byte[] readAllBytes(InputStream in) throws Exception {
-        if (in == null) return new byte[0];
-        ByteArrayOutputStream baos = new ByteArrayOutputStream();
-        byte[] buf = new byte[32768];
-        int n;
-        while ((n = in.read(buf)) != -1) baos.write(buf, 0, n);
-        in.close();
-        return baos.toByteArray();
+    private void appendDump(final String msg) {
+        synchronized (fullDumpBuffer) { fullDumpBuffer.append(msg).append('\n'); }
+        handler.post(() -> {
+            uiLogBuffer.append(msg).append('\n');
+            String s = uiLogBuffer.toString();
+            logView.setText(s.length() > 2600 ? ("..." + s.substring(s.length() - 2600)) : s);
+        });
     }
 
-    private String readStream(InputStream in) throws Exception {
-        if (in == null) return "";
-        BufferedReader br = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
-        StringBuilder sb = new StringBuilder();
-        String line;
-        while ((line = br.readLine()) != null) sb.append(line).append('\n');
-        return sb.toString();
+    private void clearDump() {
+        synchronized (fullDumpBuffer) { fullDumpBuffer.setLength(0); }
+        uiLogBuffer.setLength(0);
+        logView.setText("Лог: пуст");
+    }
+
+    private void copyDumpOrPathToClipboard() {
+        String text = lastDumpFile != null
+            ? ("Dump file: " + lastDumpFile.getAbsolutePath() + "\n\n" + uiLogBuffer.toString())
+            : uiLogBuffer.toString();
+        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm != null) {
+            cm.setPrimaryClip(ClipData.newPlainText("Suno v19 Dump", text));
+            Toast.makeText(this, "Путь и сводка дампа скопированы", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private String inspectWithMediaExtractorAndPlayer(File f) {
+        if (f == null || !f.exists()) return "FAIL";
+        MediaExtractor ex = new MediaExtractor();
+        try {
+            ex.setDataSource(f.getAbsolutePath());
+            if (ex.getTrackCount() == 0) return "FAIL";
+            MediaPlayer mp = new MediaPlayer();
+            try {
+                mp.setDataSource(f.getAbsolutePath());
+                mp.prepare();
+                return mp.getDuration() > 1000 ? "OK" : "FAIL";
+            } finally {
+                try { mp.release(); } catch (Exception ignored) {}
+            }
+        } catch (Exception e) {
+            return "FAIL";
+        } finally {
+            try { ex.release(); } catch (Exception ignored) {}
+        }
+    }
+
+    private void publishVerifiedAudio(String fileName, byte[] data, String mime) {
+        try {
+            File appFile = new File(new File(getFilesDir(), "Suno_Songs"), fileName);
+            try (FileOutputStream fos = new FileOutputStream(appFile, false)) { fos.write(data); }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ContentResolver resolver = getContentResolver();
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
+                values.put(MediaStore.Downloads.MIME_TYPE, mime);
+                values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Suno_Songs");
+                values.put(MediaStore.Downloads.IS_PENDING, 1);
+                Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                if (uri != null) {
+                    try (OutputStream os = resolver.openOutputStream(uri)) { if (os != null) os.write(data); }
+                    values.clear();
+                    values.put(MediaStore.Downloads.IS_PENDING, 0);
+                    resolver.update(uri, values, null, null);
+                }
+            }
+        } catch (Exception ignored) {}
     }
 
     private String bytesToHex(byte[] data, int maxLen) {
@@ -730,90 +952,47 @@ public class MainActivity extends Activity {
         return sb.toString().trim();
     }
 
-    private File writeTemp(String name, byte[] data) {
-        try {
-            File dir = new File(getFilesDir(), "Suno_Songs");
-            if (!dir.exists()) dir.mkdirs();
-            File f = new File(dir, name);
-            try (FileOutputStream fos = new FileOutputStream(f, false)) { fos.write(data); }
-            return f;
-        } catch (Exception e) { return null; }
-    }
-
-    private String checkAudio(File f) {
-        if (f == null || !f.exists()) return "FAIL(no file)";
-        MediaExtractor ex = new MediaExtractor();
-        MediaPlayer mp = null;
-        try {
-            ex.setDataSource(f.getAbsolutePath());
-            if (ex.getTrackCount() == 0) return "FAIL(0 tracks)";
-            mp = new MediaPlayer();
-            mp.setDataSource(f.getAbsolutePath());
-            mp.prepare();
-            int dur = mp.getDuration();
-            return dur > 1000 ? "OK dur=" + dur + "ms" : "FAIL(short)";
-        } catch (Exception e) {
-            return "FAIL(err: " + e.getMessage() + ")";
-        } finally {
-            try { ex.release(); } catch (Exception ignored) {}
-            if (mp != null) try { mp.release(); } catch (Exception ignored) {}
-        }
-    }
-
-    private void publishVerifiedAudio(String fileName, byte[] data, String mime) {
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                ContentResolver r = getContentResolver();
-                ContentValues v = new ContentValues();
-                v.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
-                v.put(MediaStore.Downloads.MIME_TYPE, mime);
-                v.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Suno_Songs");
-                v.put(MediaStore.Downloads.IS_PENDING, 1);
-                Uri u = r.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
-                if (u != null) {
-                    try (OutputStream os = r.openOutputStream(u)) { if (os != null) os.write(data); }
-                    v.clear();
-                    v.put(MediaStore.Downloads.IS_PENDING, 0);
-                    r.update(u, v, null, null);
-                }
-            }
-        } catch (Exception ignored) {}
-    }
-
     private String extractUuid(String text) {
         if (text == null) return null;
         Matcher m = Pattern.compile("([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})").matcher(text);
         return m.find() ? m.group(1) : null;
     }
 
-    private String extractMetaContent(String html, String prop) {
-        if (html == null) return null;
-        Matcher m = Pattern.compile("<meta[^>]+property=[\"']" + Pattern.quote(prop) + "[\"'][^>]+content=[\"']([^\"']+)[\"']", Pattern.CASE_INSENSITIVE).matcher(html);
-        return m.find() ? Html.fromHtml(m.group(1)).toString() : null;
+    private String extractMetaContent(String html, String propName) {
+        if (html == null) return "Suno_Song";
+        Matcher m = Pattern.compile("<meta[^>]+property=[\"']" + Pattern.quote(propName) + "[\"'][^>]+content=[\"']([^\"']+)[\"']", Pattern.CASE_INSENSITIVE).matcher(html);
+        return m.find() ? Html.fromHtml(m.group(1)).toString().replace(" | Suno", "").trim() : "Suno_Song";
     }
 
-    private String sanitizeFileName(String s) {
-        return s.replaceAll("[\\\\/*?:\"<>|\\r\\n]", "_").trim();
+    private String sanitizeFileName(String name) {
+        String clean = name.replaceAll("[\\\\/*?:\"<>|\\r\\n]", "_").trim();
+        return clean.isEmpty() ? "Suno_Song" : (clean.length() > 60 ? clean.substring(0, 60) : clean);
     }
 
-    private void playAudioFile(File f) {
+    private String readStream(InputStream is) throws Exception {
+        BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8));
+        StringBuilder sb = new StringBuilder();
+        String line;
+        while ((line = br.readLine()) != null) sb.append(line).append('\n');
+        return sb.toString();
+    }
+
+    private void playAudioFile(File file) {
         try {
             stopAudio();
-            currentAudioFile = f;
+            currentAudioFile = file;
             mediaPlayer = new MediaPlayer();
-            mediaPlayer.setDataSource(f.getAbsolutePath());
+            mediaPlayer.setDataSource(file.getAbsolutePath());
             mediaPlayer.prepare();
             mediaPlayer.start();
             audioSeekBar.setMax(mediaPlayer.getDuration());
-            nowPlayingView.setText("🎶 " + f.getName());
+            nowPlayingView.setText("🎶 " + file.getName());
         } catch (Exception ignored) {}
     }
 
     private void togglePlayPause() {
-        if (mediaPlayer == null && !savedFiles.isEmpty()) { playAudioFile(savedFiles.get(0)); return; }
-        if (mediaPlayer != null) {
-            if (mediaPlayer.isPlaying()) mediaPlayer.pause(); else mediaPlayer.start();
-        }
+        if (mediaPlayer == null) { if (!savedFiles.isEmpty()) playAudioFile(savedFiles.get(0)); return; }
+        if (mediaPlayer.isPlaying()) mediaPlayer.pause(); else mediaPlayer.start();
     }
 
     private void stopAudio() {
@@ -841,7 +1020,7 @@ public class MainActivity extends Activity {
         File dir = new File(getFilesDir(), "Suno_Songs");
         if (dir.exists() && dir.listFiles() != null) {
             for (File f : dir.listFiles()) {
-                if (f.getName().endsWith(".mp3") && checkAudio(f).startsWith("OK")) {
+                if (f.getName().endsWith(".mp3") && inspectWithMediaExtractorAndPlayer(f).startsWith("OK")) {
                     savedFiles.add(f);
                     savedNames.add("🎵 " + f.getName() + " (" + (f.length() / 1024) + " KB)");
                 }
@@ -851,23 +1030,25 @@ public class MainActivity extends Activity {
     }
 
     private LinearLayout createCard() {
-        LinearLayout c = new LinearLayout(this);
-        c.setOrientation(LinearLayout.VERTICAL);
-        c.setPadding(20, 20, 20, 20);
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(20, 20, 20, 20);
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(Color.parseColor("#161616"));
         bg.setCornerRadius(24f);
-        c.setBackground(bg);
+        bg.setStroke(2, Color.parseColor("#262626"));
+        card.setBackground(bg);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.setMargins(0, 0, 0, 16);
-        c.setLayoutParams(lp);
-        return c;
+        lp.setMargins(0, 0, 0, 18);
+        card.setLayoutParams(lp);
+        return card;
     }
 
-    private TextView createLabel(String t) {
+    private TextView createLabel(String text) {
         TextView tv = new TextView(this);
-        tv.setText(t);
+        tv.setText(text);
         tv.setTextColor(Color.parseColor("#94A3B8"));
+        tv.setTextSize(12f);
         return tv;
     }
 
@@ -875,31 +1056,33 @@ public class MainActivity extends Activity {
         EditText et = new EditText(this);
         et.setText(s);
         et.setTextColor(Color.parseColor("#F8FAFC"));
+        et.setHintTextColor(Color.parseColor("#64748B"));
         et.setBackgroundColor(Color.parseColor("#1E1E1E"));
-        et.setPadding(14, 12, 14, 12);
+        et.setPadding(16, 14, 16, 14);
         return et;
     }
 
     private Button createRoundButton(String text, String colorHex) {
-        Button b = new Button(this);
-        b.setText(text);
-        b.setTextColor(Color.parseColor("#F8FAFC"));
-        b.setTextSize(11.5f);
-        b.setTypeface(Typeface.DEFAULT_BOLD);
+        Button btn = new Button(this);
+        btn.setText(text);
+        btn.setTextColor(Color.parseColor("#F8FAFC"));
+        btn.setTextSize(11.5f);
+        btn.setTypeface(Typeface.DEFAULT_BOLD);
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(Color.parseColor(colorHex));
         bg.setCornerRadius(28f);
-        b.setBackground(bg);
+        btn.setBackground(bg);
+        btn.setPadding(12, 14, 12, 14);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.setMargins(0, 8, 0, 0);
-        b.setLayoutParams(lp);
-        return b;
+        lp.setMargins(0, 10, 0, 0);
+        btn.setLayoutParams(lp);
+        return btn;
     }
 
     @Override
     protected void onDestroy() {
         stopAudio();
-        if (bgWebView != null) try { bgWebView.destroy(); } catch (Exception ignored) {}
+        if (bgWebView != null) { try { bgWebView.destroy(); } catch (Exception ignored) {} }
         super.onDestroy();
     }
 }
