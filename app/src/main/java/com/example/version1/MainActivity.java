@@ -234,7 +234,6 @@ public class MainActivity extends Activity {
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setUserAgentString(USER_AGENT);
 
-        // Регистрируем мост ДО загрузки страницы
         webView.addJavascriptInterface(new SunoBridge(), "SunoBridge");
 
         webView.setWebChromeClient(new WebChromeClient() {
@@ -447,36 +446,50 @@ public class MainActivity extends Activity {
         }
 
         String displayName = sourceMp4.getName();
+        String mimeType = "audio/mp4";
+        if ("OGG_OPUS".equals(detectContainer(sourceMp4))) {
+            mimeType = "audio/ogg";
+            if (displayName.endsWith(".mp4")) {
+                displayName = displayName.substring(0, displayName.length() - 4) + ".opus";
+            }
+        }
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ContentResolver resolver = getContentResolver();
             ContentValues values = new ContentValues();
             values.put(MediaStore.Audio.Media.DISPLAY_NAME, displayName);
-            values.put(MediaStore.Audio.Media.MIME_TYPE, "video/mp4");
+            values.put(MediaStore.Audio.Media.MIME_TYPE, mimeType);
             values.put(MediaStore.Audio.Media.RELATIVE_PATH,
                     Environment.DIRECTORY_MUSIC + "/" + PUBLIC_SUBDIR);
             values.put(MediaStore.Audio.Media.IS_PENDING, 1);
 
-            Uri uri = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values);
-            if (uri == null) {
-                return "ошибка MediaStore.insert";
-            }
-
-            try (InputStream in = new FileInputStream(sourceMp4);
-                 OutputStream out = resolver.openOutputStream(uri)) {
-                if (out == null) {
-                    resolver.delete(uri, null, null);
-                    return "ошибка открытия потока MediaStore";
+            Uri uri = null;
+            try {
+                uri = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values);
+                if (uri == null) {
+                    return "ошибка MediaStore.insert";
                 }
-                copyStream(in, out);
-                out.flush();
-
+                try (InputStream in = new FileInputStream(sourceMp4);
+                     OutputStream out = resolver.openOutputStream(uri)) {
+                    if (out == null) {
+                        resolver.delete(uri, null, null);
+                        return "ошибка открытия потока MediaStore";
+                    }
+                    copyStream(in, out);
+                    out.flush();
+                }
                 ContentValues done = new ContentValues();
                 done.put(MediaStore.Audio.Media.IS_PENDING, 0);
                 resolver.update(uri, done, null, null);
                 return uri.toString();
-            } catch (IOException e) {
-                resolver.delete(uri, null, null);
-                return "ошибка копирования в MediaStore: " + e.getMessage();
+            } catch (Exception e) {
+                if (uri != null) {
+                    try {
+                        resolver.delete(uri, null, null);
+                    } catch (Exception ignored) {
+                    }
+                }
+                return "ошибка MediaStore: " + e.getClass().getSimpleName() + ": " + e.getMessage();
             }
         } else {
             @SuppressWarnings("deprecation")
