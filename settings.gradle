@@ -1,2 +1,2 @@
-rootProject.name = "ASTRA"
+rootProject.name = "sunodownload"
 include ':app'
