@@ -1,0 +1,663 @@
+package com.example.version1;
+
+import android.app.Activity;
+import android.os.Bundle;
+import android.widget.*;
+import android.graphics.*;
+import android.view.*;
+
+import android.annotation.SuppressLint;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
+import android.media.MediaExtractor;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Base64;
+import android.view.Gravity;
+import android.view.ViewGroup;
+import android.webkit.ConsoleMessage;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import androidx.appcompat.app.AppCompatActivity;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.Locale;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+public class MainActivity extends AppCompatActivity {
+
+    // ==================== КОНФИГУРАЦИЯ ====================
+    private static final String DEFAULT_URL =
+            "https://suno.com/song/8cb59226-269d-418d-ba38-b5c316f3b032";
+    private static final String USER_AGENT =
+            "Mozilla/5.0 (Linux; Android 13; Redmi Note 10 Pro) AppleWebKit/537.36 "
+                    + "(KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36";
+
+    private static final long MAX_COLLECT_TIMEOUT_MS = 120_000L;
+    private static final long POLL_INTERVAL_MS = 600L;
+    private static final int CONNECT_TIMEOUT_MS = 15_000;
+    private static final int READ_TIMEOUT_MS = 20_000;
+
+    private static final String BG_DARK = "#0F131A";
+    private static final String PANEL_DARK = "#18202C";
+    private static final String ACCENT_TEAL = "#1F8A70";
+    private static final String ACCENT_AMBER = "#C97A16";
+    private static final String TEXT_LIGHT = "#E6EDF3";
+    private static final String TEXT_MUTED = "#9FB0C3";
+    // ========================================================
+
+    private static final String MSE_HOOK_JS =
+            "(function(){"
+                    + "if(window.__sunoMseHookInstalled)return;"
+                    + "window.__sunoMseHookInstalled=true;"
+                    + "const origAppend=SourceBuffer.prototype.appendBuffer;"
+                    + "let seq=0;"
+                    + "function sendBytes(u8,isInit){"
+                    + "  const chunkSize=131072;"
+                    + "  const idx=seq++;"
+                    + "  const total=u8.byteLength;"
+                    + "  const parts=Math.ceil(total/chunkSize);"
+                    + "  for(let p=0,off=0;off<total;p++,off+=chunkSize){"
+                    + "    const slice=u8.subarray(off,Math.min(off+chunkSize,total));"
+                    + "    let bin='';"
+                    + "    for(let i=0;i<slice.length;i+=8192){"
+                    + "      bin+=String.fromCharCode.apply(null,slice.subarray(i,i+8192));"
+                    + "    }"
+                    + "    if(window.SunoBridge&&window.SunoBridge.onMseChunk){"
+                    + "      window.SunoBridge.onMseChunk(idx,p,parts,total,isInit?1:0,btoa(bin));"
+                    + "    }"
+                    + "  }"
+                    + "}"
+                    + "SourceBuffer.prototype.appendBuffer=function(data){"
+                    + "  try{"
+                    + "    let u8=null;"
+                    + "    if(data instanceof ArrayBuffer)u8=new Uint8Array(data);"
+                    + "    else if(ArrayBuffer.isView(data))u8=new Uint8Array(data.buffer,data.byteOffset,data.byteLength);"
+                    + "    if(u8&&u8.byteLength>0){"
+                    + "      const isInit=(u8.byteLength>=8&&u8[4]===0x66&&u8[5]===0x74&&u8[6]===0x79&&u8[7]===0x70);"
+                    + "      sendBytes(u8,isInit);"
+                    + "    }"
+                    + "  }catch(e){"
+                    + "    if(window.SunoBridge&&window.SunoBridge.onMseError)window.SunoBridge.onMseError(String(e));"
+                    + "  }"
+                    + "  return origAppend.apply(this,arguments);"
+                    + "};"
+                    + "})();";
+
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final ExecutorService ioExecutor = Executors.newCachedThreadPool();
+
+    private EditText urlInput;
+    private TextView statusView;
+    private TextView logView;
+    private WebView webView;
+
+    private final CaptureSession currentSession = new CaptureSession();
+    private final AtomicBoolean collectInProgress = new AtomicBoolean(false);
+
+    @SuppressLint("SetJavaScriptEnabled")
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        buildUi();
+        setupWebView();
+
+        urlInput.setText(DEFAULT_URL);
+        loadTargetUrl(DEFAULT_URL);
+    }
+
+    private void buildUi() {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(Color.parseColor(BG_DARK));
+        root.setPadding(24, 24, 24, 24);
+
+        LinearLayout topBar = new LinearLayout(this);
+        topBar.setOrientation(LinearLayout.HORIZONTAL);
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
+
+        urlInput = new EditText(this);
+        urlInput.setSingleLine(true);
+        urlInput.setTextColor(Color.parseColor(TEXT_LIGHT));
+        urlInput.setHintTextColor(Color.parseColor(TEXT_MUTED));
+        urlInput.setHint("URL трека Suno");
+        urlInput.setBackground(makeCardDrawable(PANEL_DARK, 16));
+        urlInput.setPadding(24, 18, 24, 18);
+        LinearLayout.LayoutParams inputParams =
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        inputParams.rightMargin = 12;
+        topBar.addView(urlInput, inputParams);
+
+        Button btnOpen = makeButton("Открыть", ACCENT_TEAL);
+        btnOpen.setOnClickListener(v -> {
+            String u = urlInput.getText().toString().trim();
+            if (!u.isEmpty()) {
+                currentSession.reset(extractContentId(u));
+                loadTargetUrl(u);
+            }
+        });
+        topBar.addView(btnOpen);
+
+        Button btnAssemble = makeButton("Собрать", ACCENT_AMBER);
+        btnAssemble.setOnClickListener(v -> startFullCollectionAndAssemble());
+        LinearLayout.LayoutParams assembleParams =
+                new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        assembleParams.leftMargin = 10;
+        topBar.addView(btnAssemble, assembleParams);
+
+        root.addView(topBar);
+
+        statusView = new TextView(this);
+        statusView.setTextColor(Color.parseColor(TEXT_LIGHT));
+        statusView.setTextSize(13f);
+        statusView.setPadding(0, 14, 0, 8);
+        statusView.setText("Статус: ожидание");
+        root.addView(statusView);
+
+        webView = new WebView(this);
+        LinearLayout.LayoutParams webParams =
+                new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.3f);
+        root.addView(webView, webParams);
+
+        ScrollView logScroll = new ScrollView(this);
+        logScroll.setBackground(makeCardDrawable(PANEL_DARK, 16));
+        logScroll.setPadding(16, 12, 16, 12);
+        LinearLayout.LayoutParams logParams =
+                new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 0.7f);
+        logParams.topMargin = 12;
+        root.addView(logScroll, logParams);
+
+        logView = new TextView(this);
+        logView.setTextColor(Color.parseColor(TEXT_MUTED));
+        logView.setTextSize(11.5f);
+        logScroll.addView(logView);
+
+        setContentView(root);
+    }
+
+    private Button makeButton(String text, String hexColor) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setTextColor(Color.parseColor(TEXT_LIGHT));
+        b.setBackground(makeCardDrawable(hexColor, 16));
+        b.setPadding(26, 18, 26, 18);
+        return b;
+    }
+
+    private GradientDrawable makeCardDrawable(String hexColor, float radiusPx) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(Color.parseColor(hexColor));
+        d.setCornerRadius(radiusPx);
+        return d;
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private void setupWebView() {
+        WebSettings settings = webView.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setMediaPlaybackRequiresUserGesture(false);
+        settings.setUserAgentString(USER_AGENT);
+
+        // Регистрируем мост ДО загрузки страницы
+        webView.addJavascriptInterface(new SunoBridge(), "SunoBridge");
+
+        webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onConsoleMessage(ConsoleMessage consoleMessage) {
+                appendLog("JS: " + consoleMessage.message());
+                return super.onConsoleMessage(consoleMessage);
+            }
+        });
+
+        webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                super.onPageStarted(view, url, favicon);
+                String id = extractContentId(url);
+                if (id != null && !id.equals(currentSession.contentId)) {
+                    currentSession.reset(id);
+                }
+                injectMseHook(view);
+            }
+
+            @Override
+            public void onLoadResource(WebView view, String url) {
+                super.onLoadResource(view, url);
+                if (url.contains("_sw-mango/manifest.m3u8")) {
+                    currentSession.parseManifestUrl(url);
+                    appendLog("Manifest: segments=" + currentSession.expectedSegmentCount.get()
+                            + ", duration=" + currentSession.durationSec);
+                } else if (url.contains("image_large_") || url.contains("/image_")) {
+                    currentSession.coverUrl = url;
+                }
+                injectMseHook(view);
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                super.onPageFinished(view, url);
+                injectMseHook(view);
+                // Мягкий авто-старт воспроизведения, чтобы MSE начал подтягивать сегменты
+                view.evaluateJavascript(
+                        "(function(){const a=document.querySelector('audio');if(a&&a.paused){a.play().catch(()=>{});}})();",
+                        null
+                );
+            }
+
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                String url = request.getUrl().toString();
+                if (url.contains("_sw-mango/manifest.m3u8")) {
+                    currentSession.parseManifestUrl(url);
+                }
+                return super.shouldInterceptRequest(view, request);
+            }
+        });
+    }
+
+    private void injectMseHook(WebView view) {
+        if (view == null) return;
+        view.evaluateJavascript(MSE_HOOK_JS, null);
+    }
+
+    private void loadTargetUrl(String url) {
+        setStatus("Загрузка страницы...");
+        appendLog("Открытие: " + url);
+        webView.loadUrl(url);
+    }
+
+    private void startFullCollectionAndAssemble() {
+        if (!collectInProgress.compareAndSet(false, true)) {
+            appendLog("Сборка уже выполняется.");
+            return;
+        }
+
+        final long startMs = System.currentTimeMillis();
+        setStatus("Сбор MSE-сегментов (ожидание полноты)...");
+        appendLog("Старт сбора для ID=" + currentSession.contentId
+                + ", ожидаемо сегментов=" + currentSession.expectedSegmentCount.get());
+
+        ioExecutor.execute(() -> {
+            try {
+                while (true) {
+                    long elapsed = System.currentTimeMillis() - startMs;
+                    int expected = currentSession.expectedSegmentCount.get();
+                    int received = currentSession.completedChunksCount();
+                    boolean hasInit = currentSession.initBytes != null && currentSession.initBytes.length > 0;
+
+                    boolean enoughByManifest = expected > 0 && hasInit && received >= expected;
+                    boolean enoughByHeuristic = expected <= 0 && hasInit && received >= 16
+                            && (elapsed > 25_000L && !currentSession.hasRecentChunk(4_000L));
+
+                    if (enoughByManifest || enoughByHeuristic) {
+                        break;
+                    }
+                    if (elapsed >= MAX_COLLECT_TIMEOUT_MS) {
+                        appendLog("Таймаут ожидания (" + (MAX_COLLECT_TIMEOUT_MS / 1000)
+                                + "с). Собрано чанков: " + received
+                                + (expected > 0 ? ("/" + expected) : ""));
+                        break;
+                    }
+
+                    final String progressText = "Сбор: " + received
+                            + (expected > 0 ? ("/" + expected) : "")
+                            + " чанков, init=" + (hasInit ? "OK" : "нет")
+                            + " (" + (elapsed / 1000) + "с)";
+                    mainHandler.post(() -> setStatus(progressText));
+
+                    // Подталкиваем плеер, если буфер встал
+                    mainHandler.post(() -> {
+                        injectMseHook(webView);
+                        webView.evaluateJavascript(
+                                "(function(){const a=document.querySelector('audio');if(a&&a.paused){a.play().catch(()=>{});}})();",
+                                null
+                        );
+                    });
+
+                    Thread.sleep(POLL_INTERVAL_MS);
+                }
+
+                AssembleResult result = assembleAndValidateCurrentSession();
+                if (result.success) {
+                    downloadCoverIfAvailable(currentSession.coverUrl, result.outputFile.getParentFile());
+                    mainHandler.post(() -> {
+                        setStatus("Готово: " + result.outputFile.getName()
+                                + " (" + result.outputFile.length() + " Б)");
+                        appendLog("Сохранено: " + result.outputFile.getAbsolutePath()
+                                + " [" + result.containerType + "]");
+                    });
+                } else {
+                    mainHandler.post(() -> {
+                        setStatus("Ошибка сборки: " + result.reason);
+                        appendLog("СБОРКА НЕ ПРОШЛА: " + result.reason);
+                    });
+                }
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                mainHandler.post(() -> setStatus("Прервано"));
+            } finally {
+                collectInProgress.set(false);
+            }
+        });
+    }
+
+    private AssembleResult assembleAndValidateCurrentSession() {
+        File outDir = new File(getExternalFilesDir(null), "SunoDownloads");
+        if (!outDir.exists() && !outDir.mkdirs()) {
+            return AssembleResult.fail("Не удалось создать директорию вывода");
+        }
+
+        String id = currentSession.contentId != null ? currentSession.contentId : "unknown";
+        File tempFile = new File(outDir, "track_" + id + ".part");
+        File finalMp4 = new File(outDir, "track_" + id + ".mp4");
+
+        int totalChunks = currentSession.chunks.size();
+        if (totalChunks == 0 && currentSession.initBytes == null) {
+            return AssembleResult.fail("Нет перехваченных MSE-буферов");
+        }
+
+        try (FileOutputStream fos = new FileOutputStream(tempFile, false)) {
+            if (currentSession.initBytes != null && currentSession.initBytes.length > 0) {
+                fos.write(currentSession.initBytes);
+            }
+            TreeMap<Integer, byte[]> ordered = new TreeMap<>(currentSession.chunks);
+            for (Map.Entry<Integer, byte[]> entry : ordered.entrySet()) {
+                byte[] data = entry.getValue();
+                if (data != null && data.length > 0) {
+                    fos.write(data);
+                }
+            }
+            fos.flush();
+        } catch (IOException e) {
+            return AssembleResult.fail("Ошибка записи temp-файла: " + e.getMessage());
+        }
+
+        if (!tempFile.exists() || tempFile.length() < 4096L) {
+            return AssembleResult.fail("Файл слишком мал (" + tempFile.length() + " Б)");
+        }
+
+        String containerType = detectContainer(tempFile);
+        if ("UNKNOWN".equals(containerType)) {
+            return AssembleResult.fail("Неизвестный заголовок контейнера (ожидался ftyp/moof/mdat/OggS)");
+        }
+
+        int tracksCount = probeTracksCount(tempFile);
+        if (tracksCount <= 0 && !"OGG_OPUS".equals(containerType)) {
+            appendLog("Предупреждение: MediaExtractor не увидел дорожек (возможно, неполный moov/segment набор).");
+        }
+
+        if (finalMp4.exists() && !finalMp4.delete()) {
+            return AssembleResult.fail("Не удалось перезаписать " + finalMp4.getName());
+        }
+        if (!tempFile.renameTo(finalMp4)) {
+            return AssembleResult.fail("Не удалось переименовать temp в финальный файл");
+        }
+
+        return AssembleResult.ok(finalMp4, containerType);
+    }
+
+    private String detectContainer(File file) {
+        byte[] head = new byte[16];
+        try (FileInputStream fis = new FileInputStream(file)) {
+            int n = fis.read(head);
+            if (n < 8) return "UNKNOWN";
+        } catch (IOException e) {
+            return "UNKNOWN";
+        }
+
+        String box = new String(head, 4, 4, StandardCharsets.US_ASCII);
+        if ("ftyp".equals(box) || "moof".equals(box) || "mdat".equals(box) || "styp".equals(box)) {
+            return "ISOBMFF_" + box;
+        }
+        if (head[0] == 'O' && head[1] == 'g' && head[2] == 'g' && head[3] == 'S') {
+            return "OGG_OPUS";
+        }
+        return "UNKNOWN";
+    }
+
+    private int probeTracksCount(File file) {
+        MediaExtractor extractor = new MediaExtractor();
+        try {
+            extractor.setDataSource(file.getAbsolutePath());
+            return extractor.getTrackCount();
+        } catch (Exception e) {
+            return -1;
+        } finally {
+            extractor.release();
+        }
+    }
+
+    private void downloadCoverIfAvailable(String coverUrl, File outDir) {
+        if (coverUrl == null || coverUrl.isEmpty() || outDir == null) return;
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(coverUrl);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+            conn.setReadTimeout(READ_TIMEOUT_MS);
+            conn.setRequestProperty("User-Agent", USER_AGENT);
+            if (conn.getResponseCode() == HttpURLConnection.HTTP_OK) {
+                String id = currentSession.contentId != null ? currentSession.contentId : "cover";
+                File coverFile = new File(outDir, "cover_" + id + ".jpg");
+                try (InputStream in = conn.getInputStream();
+                     FileOutputStream out = new FileOutputStream(coverFile)) {
+                    byte[] buf = new byte[8192];
+                    int r;
+                    while ((r = in.read(buf)) != -1) {
+                        out.write(buf, 0, r);
+                    }
+                }
+                appendLog("Обложка сохранена: " + coverFile.getName());
+            }
+        } catch (Exception ignored) {
+            // Обложка не критична для сборки трека
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private String extractContentId(String url) {
+        if (url == null) return null;
+        Matcher m = Pattern.compile("([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})").matcher(url);
+        return m.find() ? m.group(1).toLowerCase(Locale.ROOT) : null;
+    }
+
+    private void setStatus(String text) {
+        statusView.setText("Статус: " + text);
+    }
+
+    private void appendLog(String line) {
+        mainHandler.post(() -> {
+            String prev = logView.getText().toString();
+            String next = prev.isEmpty() ? line : (prev + "\n" + line);
+            if (next.length() > 12_000) {
+                next = next.substring(next.length() - 12_000);
+            }
+            logView.setText(next);
+        });
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        ioExecutor.shutdownNow();
+        if (webView != null) {
+            webView.destroy();
+        }
+    }
+
+    // ==================== JS BRIDGE ====================
+    public final class SunoBridge {
+
+        @JavascriptInterface
+        public void onMseChunk(int chunkIdx, int partIdx, int totalParts, int totalLen, int isInit, String b64) {
+            try {
+                byte[] decoded = Base64.decode(b64, Base64.DEFAULT);
+                currentSession.acceptPart(chunkIdx, partIdx, totalParts, totalLen, isInit == 1, decoded);
+            } catch (Exception e) {
+                appendLog("Bridge decode err: " + e.getMessage());
+            }
+        }
+
+        @JavascriptInterface
+        public void onMseError(String err) {
+            appendLog("MSE hook err: " + err);
+        }
+    }
+
+    // ==================== СОСТОЯНИЕ СЕССИИ ====================
+    private static final class CaptureSession {
+        volatile String contentId;
+        volatile String coverUrl;
+        volatile double durationSec;
+        volatile long lastChunkTimeMs;
+        volatile byte[] initBytes;
+
+        final AtomicInteger expectedSegmentCount = new AtomicInteger(0);
+        final ConcurrentHashMap<Integer, byte[]> chunks = new ConcurrentHashMap<>();
+        private final ConcurrentHashMap<Integer, PartAssembler> pendingParts = new ConcurrentHashMap<>();
+
+        void reset(String newContentId) {
+            this.contentId = newContentId;
+            this.coverUrl = null;
+            this.durationSec = 0;
+            this.lastChunkTimeMs = 0;
+            this.initBytes = null;
+            this.expectedSegmentCount.set(0);
+            this.chunks.clear();
+            this.pendingParts.clear();
+        }
+
+        void parseManifestUrl(String url) {
+            Matcher cid = Pattern.compile("contentId=([0-9a-fA-F-]+)").matcher(url);
+            if (cid.find() && this.contentId == null) {
+                this.contentId = cid.group(1).toLowerCase(Locale.ROOT);
+            }
+            Matcher seg = Pattern.compile("(?:x-segment-count|segmentCount|segments)=(\\d+)").matcher(url);
+            if (seg.find()) {
+                int count = Integer.parseInt(seg.group(1));
+                if (count > 0) expectedSegmentCount.set(count);
+            }
+            Matcher dur = Pattern.compile("(?:x-audio-duration|duration)=([0-9.]+)").matcher(url);
+            if (dur.find()) {
+                try {
+                    this.durationSec = Double.parseDouble(dur.group(1));
+                } catch (NumberFormatException ignored) {
+                }
+            }
+        }
+
+        void acceptPart(int chunkIdx, int partIdx, int totalParts, int totalLen, boolean isInit, byte[] partBytes) {
+            lastChunkTimeMs = System.currentTimeMillis();
+            if (totalParts <= 1) {
+                storeCompletedChunk(chunkIdx, isInit, partBytes);
+                return;
+            }
+            PartAssembler asm = pendingParts.computeIfAbsent(chunkIdx, k -> new PartAssembler(totalParts, totalLen));
+            asm.put(partIdx, partBytes);
+            if (asm.isComplete()) {
+                pendingParts.remove(chunkIdx);
+                storeCompletedChunk(chunkIdx, isInit, asm.assemble());
+            }
+        }
+
+        private void storeCompletedChunk(int chunkIdx, boolean isInit, byte[] data) {
+            if (isInit && this.initBytes == null) {
+                this.initBytes = data;
+                return;
+            }
+            chunks.putIfAbsent(chunkIdx, data);
+        }
+
+        int completedChunksCount() {
+            return chunks.size();
+        }
+
+        boolean hasRecentChunk(long windowMs) {
+            return lastChunkTimeMs > 0 && (System.currentTimeMillis() - lastChunkTimeMs) <= windowMs;
+        }
+    }
+
+    private static final class PartAssembler {
+        private final int totalParts;
+        private final int expectedTotalLen;
+        private final TreeMap<Integer, byte[]> parts = new TreeMap<>();
+        private int currentLen = 0;
+
+        PartAssembler(int totalParts, int expectedTotalLen) {
+            this.totalParts = totalParts;
+            this.expectedTotalLen = expectedTotalLen;
+        }
+
+        synchronized void put(int partIdx, byte[] data) {
+            if (!parts.containsKey(partIdx) && data != null) {
+                parts.put(partIdx, data);
+                currentLen += data.length;
+            }
+        }
+
+        synchronized boolean isComplete() {
+            return parts.size() >= totalParts;
+        }
+
+        synchronized byte[] assemble() {
+            ByteArrayOutputStream baos = new ByteArrayOutputStream(Math.max(currentLen, expectedTotalLen));
+            for (byte[] p : parts.values()) {
+                baos.write(p, 0, p.length);
+            }
+            return baos.toByteArray();
+        }
+    }
+
+    private static final class AssembleResult {
+        final boolean success;
+        final File outputFile;
+        final String containerType;
+        final String reason;
+
+        private AssembleResult(boolean success, File outputFile, String containerType, String reason) {
+            this.success = success;
+            this.outputFile = outputFile;
+            this.containerType = containerType;
+            this.reason = reason;
+        }
+
+        static AssembleResult ok(File file, String type) {
+            return new AssembleResult(true, file, type, null);
+        }
+
+        static AssembleResult fail(String reason) {
+            return new AssembleResult(false, null, null, reason);
+        }
+    }
+}
