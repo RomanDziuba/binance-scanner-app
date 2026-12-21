@@ -7,6 +7,7 @@ import android.content.ContentValues;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.media.MediaExtractor;
+import android.media.MediaMetadataRetriever;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -50,6 +51,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -66,6 +68,7 @@ public class MainActivity extends Activity {
     private static final long MAX_COLLECT_TIMEOUT_MS = 120_000L;
     private static final long POLL_INTERVAL_MS = 600L;
     private static final long STALL_WINDOW_MS = 5_000L;
+    private static final long MIN_EXPECTED_DURATION_MS = 30_000L;
     private static final int MIN_CHUNKS_WHEN_FETCH_FAILED = 10;
     private static final int CONNECT_TIMEOUT_MS = 15_000;
     private static final int READ_TIMEOUT_MS = 20_000;
@@ -83,8 +86,16 @@ public class MainActivity extends Activity {
                     + "if(window.__sunoMseHookInstalled)return;"
                     + "window.__sunoMseHookInstalled=true;"
                     + "const origAppend=SourceBuffer.prototype.appendBuffer;"
+                    + "const origRemove=SourceBuffer.prototype.remove;"
+                    + "const origAbort=SourceBuffer.prototype.abort;"
                     + "let seq=0;"
-                    + "function sendBytes(u8,isInit){"
+                    + "function hasBox(u8,a,b,c,d){"
+                    + "  for(let i=0;i+7<u8.byteLength;i++){"
+                    + "    if(u8[i+4]===a&&u8[i+5]===b&&u8[i+6]===c&&u8[i+7]===d)return true;"
+                    + "  }"
+                    + "  return false;"
+                    + "}"
+                    + "function sendBytes(u8,isInit,kind){"
                     + "  const chunkSize=131072;"
                     + "  const idx=seq++;"
                     + "  const total=u8.byteLength;"
@@ -96,10 +107,18 @@ public class MainActivity extends Activity {
                     + "      bin+=String.fromCharCode.apply(null,slice.subarray(i,i+8192));"
                     + "    }"
                     + "    if(window.SunoBridge&&window.SunoBridge.onMseChunk){"
-                    + "      window.SunoBridge.onMseChunk(idx,p,parts,total,isInit?1:0,btoa(bin));"
+                    + "      window.SunoBridge.onMseChunk(idx,p,parts,total,isInit?1:0,kind,btoa(bin));"
                     + "    }"
                     + "  }"
                     + "}"
+                    + "SourceBuffer.prototype.remove=function(s,e){"
+                    + "  if(window.SunoBridge&&window.SunoBridge.onMseEvent)window.SunoBridge.onMseEvent('remove '+s+'-'+e);"
+                    + "  return origRemove.apply(this,arguments);"
+                    + "};"
+                    + "SourceBuffer.prototype.abort=function(){"
+                    + "  if(window.SunoBridge&&window.SunoBridge.onMseEvent)window.SunoBridge.onMseEvent('abort');"
+                    + "  return origAbort.apply(this,arguments);"
+                    + "};"
                     + "SourceBuffer.prototype.appendBuffer=function(data){"
                     + "  try{"
                     + "    let u8=null;"
@@ -107,7 +126,8 @@ public class MainActivity extends Activity {
                     + "    else if(ArrayBuffer.isView(data))u8=new Uint8Array(data.buffer,data.byteOffset,data.byteLength);"
                     + "    if(u8&&u8.byteLength>0){"
                     + "      const isInit=(u8.byteLength>=8&&u8[4]===0x66&&u8[5]===0x74&&u8[6]===0x79&&u8[7]===0x70);"
-                    + "      sendBytes(u8,isInit);"
+                    + "      const kind=isInit?'ftyp':(hasBox(u8,0x6d,0x6f,0x6f,0x66)?'moof':'raw');"
+                    + "      sendBytes(u8,isInit,kind);"
                     + "    }"
                     + "  }catch(e){"
                     + "    if(window.SunoBridge&&window.SunoBridge.onMseError)window.SunoBridge.onMseError(String(e));"
@@ -289,7 +309,7 @@ public class MainActivity extends Activity {
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
                 injectMseHook(view);
-                triggerAudioPlay(view);
+                probeAndPlayAudio(view);
             }
 
             @Override
@@ -346,11 +366,16 @@ public class MainActivity extends Activity {
         return null;
     }
 
-    private void triggerAudioPlay(WebView view) {
+    private void probeAndPlayAudio(WebView view) {
         if (view == null) return;
         view.evaluateJavascript(
-                "(function(){const a=document.querySelector('audio');"
-                        + "if(a){a.muted=false;if(a.paused){a.play().catch(()=>{});}}})();",
+                "(function(){"
+                        + "const a=document.querySelector('audio');"
+                        + "if(!a){console.log('AUDIO_PROBE: none');return;}"
+                        + "a.muted=false;"
+                        + "console.log('AUDIO_PROBE t='+a.currentTime.toFixed(1)+'/'+a.duration+' net='+a.networkState+' ready='+a.readyState+' err='+(a.error?a.error.code:0));"
+                        + "if(a.paused){a.play().catch(e=>console.log('PLAY_ERR:'+e));}"
+                        + "})();",
                 null
         );
     }
@@ -386,8 +411,8 @@ public class MainActivity extends Activity {
                     boolean hasInit = currentSession.initBytes != null && currentSession.initBytes.length > 0;
 
                     boolean enoughByManifest = expected > 0 && hasInit && received >= expected;
-                    boolean enoughByHeuristic = expected <= 0 && hasInit && received >= 16
-                            && (elapsed > 25_000L && !currentSession.hasRecentChunk(STALL_WINDOW_MS));
+                    boolean enoughByHeuristic = expected <= 0 && hasInit && received >= 24
+                            && (elapsed > 35_000L && !currentSession.hasRecentChunk(STALL_WINDOW_MS));
 
                     if (enoughByManifest || enoughByHeuristic) {
                         break;
@@ -395,20 +420,21 @@ public class MainActivity extends Activity {
                     if (elapsed >= MAX_COLLECT_TIMEOUT_MS) {
                         appendLog("Таймаут ожидания (" + (MAX_COLLECT_TIMEOUT_MS / 1000)
                                 + "с). Собрано чанков: " + received
-                                + (expected > 0 ? ("/" + expected) : ""));
+                                + ", moof=" + currentSession.moofChunks.get()
+                                + ", байт=" + currentSession.totalBytes.get());
                         break;
                     }
 
                     final String progressText = "Сбор: " + received
                             + (expected > 0 ? ("/" + expected) : "")
-                            + " чанков, init=" + (hasInit ? "OK" : "нет")
+                            + " (moof=" + currentSession.moofChunks.get() + ")"
                             + (currentSession.swFetchFailed.get() ? " [FETCH_ERR]" : "")
                             + " (" + (elapsed / 1000) + "с)";
                     mainHandler.post(() -> setStatus(progressText));
 
                     mainHandler.post(() -> {
                         injectMseHook(webView);
-                        triggerAudioPlay(webView);
+                        probeAndPlayAudio(webView);
                     });
 
                     Thread.sleep(POLL_INTERVAL_MS);
@@ -419,10 +445,10 @@ public class MainActivity extends Activity {
                     downloadCoverIfAvailable(currentSession.coverUrl, result.outputFile.getParentFile());
                     String publicLocation = publishToMusicSuno(result.outputFile);
                     mainHandler.post(() -> {
-                        setStatus("Готово: " + result.outputFile.getName()
-                                + " (" + result.outputFile.length() + " Б)");
+                        setStatus(result.prefix + ": " + result.outputFile.getName()
+                                + " (" + result.durationMs + " мс)");
                         appendLog("Сохранено: " + result.outputFile.getAbsolutePath()
-                                + " [" + result.containerType + "]");
+                                + " [" + result.containerType + ", dur=" + result.durationMs + "ms]");
                         appendLog("Music/Suno: " + publicLocation);
                     });
                 } else {
@@ -537,7 +563,6 @@ public class MainActivity extends Activity {
 
         String id = currentSession.contentId != null ? currentSession.contentId : "unknown";
         File tempFile = new File(outDir, "track_" + id + ".part");
-        File finalMp4 = new File(outDir, "track_" + id + ".mp4");
 
         if (received == 0 && currentSession.initBytes == null) {
             return AssembleResult.fail("Нет перехваченных MSE-буферов");
@@ -573,6 +598,15 @@ public class MainActivity extends Activity {
             return AssembleResult.fail("MediaExtractor не нашёл дорожек в собранном контейнере");
         }
 
+        long durationMs = probeDurationMs(tempFile);
+        String prefix = (durationMs > 0 && durationMs < MIN_EXPECTED_DURATION_MS)
+                ? "ОБРЕЗАННЫЙ"
+                : "Готово";
+        String outName = "ОБРЕЗАННЫЙ".equals(prefix)
+                ? "partial_" + id + ".mp4"
+                : "track_" + id + ".mp4";
+        File finalMp4 = new File(outDir, outName);
+
         if (finalMp4.exists() && !finalMp4.delete()) {
             return AssembleResult.fail("Не удалось перезаписать " + finalMp4.getName());
         }
@@ -580,7 +614,23 @@ public class MainActivity extends Activity {
             return AssembleResult.fail("Не удалось переименовать temp в финальный файл");
         }
 
-        return AssembleResult.ok(finalMp4, containerType);
+        return AssembleResult.ok(finalMp4, containerType, durationMs, prefix);
+    }
+
+    private long probeDurationMs(File file) {
+        MediaMetadataRetriever mmr = new MediaMetadataRetriever();
+        try {
+            mmr.setDataSource(file.getAbsolutePath());
+            String dur = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
+            return dur != null ? Long.parseLong(dur) : -1L;
+        } catch (Exception e) {
+            return -1L;
+        } finally {
+            try {
+                mmr.release();
+            } catch (Exception ignored) {
+            }
+        }
     }
 
     private String detectContainer(File file) {
@@ -675,13 +725,19 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void onMseChunk(
-                int chunkIdx, int partIdx, int totalParts, int totalLen, int isInit, String b64) {
+                int chunkIdx, int partIdx, int totalParts, int totalLen, int isInit, String kind, String b64) {
             try {
                 byte[] decoded = Base64.decode(b64, Base64.DEFAULT);
-                currentSession.acceptPart(chunkIdx, partIdx, totalParts, totalLen, isInit == 1, decoded);
+                currentSession.acceptPart(
+                        chunkIdx, partIdx, totalParts, totalLen, isInit == 1, kind, decoded);
             } catch (Exception e) {
                 appendLog("Bridge decode err: " + e.getMessage());
             }
+        }
+
+        @JavascriptInterface
+        public void onMseEvent(String ev) {
+            appendLog("MSE: " + ev);
         }
 
         @JavascriptInterface
@@ -700,6 +756,8 @@ public class MainActivity extends Activity {
 
         final AtomicBoolean swFetchFailed = new AtomicBoolean(false);
         final AtomicInteger expectedSegmentCount = new AtomicInteger(0);
+        final AtomicInteger moofChunks = new AtomicInteger(0);
+        final AtomicLong totalBytes = new AtomicLong(0);
         final ConcurrentHashMap<Integer, byte[]> chunks = new ConcurrentHashMap<>();
         private final ConcurrentHashMap<Integer, PartAssembler> pendingParts = new ConcurrentHashMap<>();
 
@@ -711,6 +769,8 @@ public class MainActivity extends Activity {
             this.initBytes = null;
             this.swFetchFailed.set(false);
             this.expectedSegmentCount.set(0);
+            this.moofChunks.set(0);
+            this.totalBytes.set(0);
             this.chunks.clear();
             this.pendingParts.clear();
         }
@@ -735,10 +795,16 @@ public class MainActivity extends Activity {
         }
 
         void acceptPart(
-                int chunkIdx, int partIdx, int totalParts, int totalLen, boolean isInit, byte[] partBytes) {
+                int chunkIdx,
+                int partIdx,
+                int totalParts,
+                int totalLen,
+                boolean isInit,
+                String kind,
+                byte[] partBytes) {
             lastChunkTimeMs = System.currentTimeMillis();
             if (totalParts <= 1) {
-                storeCompletedChunk(chunkIdx, isInit, partBytes);
+                storeCompletedChunk(chunkIdx, isInit, kind, partBytes);
                 return;
             }
             PartAssembler asm =
@@ -746,16 +812,23 @@ public class MainActivity extends Activity {
             asm.put(partIdx, partBytes);
             if (asm.isComplete()) {
                 pendingParts.remove(chunkIdx);
-                storeCompletedChunk(chunkIdx, isInit, asm.assemble());
+                storeCompletedChunk(chunkIdx, isInit, kind, asm.assemble());
             }
         }
 
-        private void storeCompletedChunk(int chunkIdx, boolean isInit, byte[] data) {
+        private void storeCompletedChunk(int chunkIdx, boolean isInit, String kind, byte[] data) {
+            if (data == null || data.length == 0) return;
             if (isInit && this.initBytes == null) {
                 this.initBytes = data;
+                this.totalBytes.addAndGet(data.length);
                 return;
             }
-            chunks.putIfAbsent(chunkIdx, data);
+            if (chunks.putIfAbsent(chunkIdx, data) == null) {
+                this.totalBytes.addAndGet(data.length);
+                if ("moof".equals(kind)) {
+                    this.moofChunks.incrementAndGet();
+                }
+            }
         }
 
         int completedChunksCount() {
@@ -803,21 +876,31 @@ public class MainActivity extends Activity {
         final boolean success;
         final File outputFile;
         final String containerType;
+        final long durationMs;
+        final String prefix;
         final String reason;
 
-        private AssembleResult(boolean success, File outputFile, String containerType, String reason) {
+        private AssembleResult(
+                boolean success,
+                File outputFile,
+                String containerType,
+                long durationMs,
+                String prefix,
+                String reason) {
             this.success = success;
             this.outputFile = outputFile;
             this.containerType = containerType;
+            this.durationMs = durationMs;
+            this.prefix = prefix;
             this.reason = reason;
         }
 
-        static AssembleResult ok(File file, String type) {
-            return new AssembleResult(true, file, type, null);
+        static AssembleResult ok(File file, String type, long durationMs, String prefix) {
+            return new AssembleResult(true, file, type, durationMs, prefix, null);
         }
 
         static AssembleResult fail(String reason) {
-            return new AssembleResult(false, null, null, reason);
+            return new AssembleResult(false, null, null, -1L, null, reason);
         }
     }
 }
