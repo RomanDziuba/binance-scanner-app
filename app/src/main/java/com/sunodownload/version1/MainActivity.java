@@ -2,14 +2,14 @@ package com.sunodownload.version1;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
-import android.media.AudioAttributes;
 import android.media.MediaExtractor;
 import android.media.MediaMetadataRetriever;
-import android.media.MediaPlayer;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -33,6 +33,7 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -71,8 +72,8 @@ public class MainActivity extends Activity {
 
     private static final String PUBLIC_SUBDIR = "Suno";
     private static final long MAX_COLLECT_TIMEOUT_MS = 120_000L;
-    private static final long POLL_INTERVAL_MS = 600L;
-    private static final long STALL_WINDOW_MS = 5_000L;
+    private static final long POLL_INTERVAL_MS = 700L;
+    private static final long STALL_WINDOW_MS = 6_000L;
     private static final long MIN_EXPECTED_DURATION_MS = 30_000L;
     private static final int MIN_CHUNKS_WHEN_FETCH_FAILED = 10;
     private static final int CONNECT_TIMEOUT_MS = 15_000;
@@ -82,7 +83,7 @@ public class MainActivity extends Activity {
     private static final String PANEL_DARK = "#18202C";
     private static final String ACCENT_TEAL = "#1F8A70";
     private static final String ACCENT_AMBER = "#C97A16";
-    private static final String ACCENT_BLUE = "#2B6CB0";
+    private static final String ACCENT_BLUE = "#2B5B84";
     private static final String TEXT_LIGHT = "#E6EDF3";
     private static final String TEXT_MUTED = "#9FB0C3";
     // ========================================================
@@ -94,14 +95,16 @@ public class MainActivity extends Activity {
                     + "const origAppend=SourceBuffer.prototype.appendBuffer;"
                     + "const origRemove=SourceBuffer.prototype.remove;"
                     + "const origAbort=SourceBuffer.prototype.abort;"
+                    + "const origAddSb=MediaSource.prototype.addSourceBuffer;"
+                    + "const origEndOfStream=MediaSource.prototype.endOfStream;"
                     + "let seq=0;"
-                    + "function hasBox(u8,a,b,c,d){"
+                    + "function findBox(u8,a,b,c,d){"
                     + "  for(let i=0;i+7<u8.byteLength;i++){"
-                    + "    if(u8[i+4]===a&&u8[i+5]===b&&u8[i+6]===c&&u8[i+7]===d)return true;"
+                    + "    if(u8[i+4]===a&&u8[i+5]===b&&u8[i+6]===c&&u8[i+7]===d)return i;"
                     + "  }"
-                    + "  return false;"
+                    + "  return -1;"
                     + "}"
-                    + "function sendBytes(u8,isInit,kind){"
+                    + "function sendBytes(u8,isInit,kind,sbMime){"
                     + "  const chunkSize=131072;"
                     + "  const idx=seq++;"
                     + "  const total=u8.byteLength;"
@@ -113,10 +116,20 @@ public class MainActivity extends Activity {
                     + "      bin+=String.fromCharCode.apply(null,slice.subarray(i,i+8192));"
                     + "    }"
                     + "    if(window.SunoBridge&&window.SunoBridge.onMseChunk){"
-                    + "      window.SunoBridge.onMseChunk(idx,p,parts,total,isInit?1:0,kind,btoa(bin));"
+                    + "      window.SunoBridge.onMseChunk(idx,p,parts,total,isInit?1:0,kind,sbMime||'',btoa(bin));"
                     + "    }"
                     + "  }"
                     + "}"
+                    + "MediaSource.prototype.addSourceBuffer=function(mime){"
+                    + "  if(window.SunoBridge&&window.SunoBridge.onMseEvent)window.SunoBridge.onMseEvent('addSourceBuffer:'+mime);"
+                    + "  const sb=origAddSb.apply(this,arguments);"
+                    + "  sb.__sunoMime=mime;"
+                    + "  return sb;"
+                    + "};"
+                    + "MediaSource.prototype.endOfStream=function(err){"
+                    + "  if(window.SunoBridge&&window.SunoBridge.onMseEvent)window.SunoBridge.onMseEvent('endOfStream:'+(err||'ok'));"
+                    + "  return origEndOfStream.apply(this,arguments);"
+                    + "};"
                     + "SourceBuffer.prototype.remove=function(s,e){"
                     + "  if(window.SunoBridge&&window.SunoBridge.onMseEvent)window.SunoBridge.onMseEvent('remove '+s+'-'+e);"
                     + "  return origRemove.apply(this,arguments);"
@@ -132,8 +145,10 @@ public class MainActivity extends Activity {
                     + "    else if(ArrayBuffer.isView(data))u8=new Uint8Array(data.buffer,data.byteOffset,data.byteLength);"
                     + "    if(u8&&u8.byteLength>0){"
                     + "      const isInit=(u8.byteLength>=8&&u8[4]===0x66&&u8[5]===0x74&&u8[6]===0x79&&u8[7]===0x70);"
-                    + "      const kind=isInit?'ftyp':(hasBox(u8,0x6d,0x6f,0x6f,0x66)?'moof':'raw');"
-                    + "      sendBytes(u8,isInit,kind);"
+                    + "      const moofPos=findBox(u8,0x6d,0x6f,0x6f,0x66);"
+                    + "      const mdatPos=findBox(u8,0x6d,0x64,0x61,0x74);"
+                    + "      const kind=isInit?'ftyp':(moofPos>=0?'moof':(mdatPos>=0?'mdat':'raw'));"
+                    + "      sendBytes(u8,isInit,kind,this.__sunoMime||'');"
                     + "    }"
                     + "  }catch(e){"
                     + "    if(window.SunoBridge&&window.SunoBridge.onMseError)window.SunoBridge.onMseError(String(e));"
@@ -149,10 +164,6 @@ public class MainActivity extends Activity {
     private TextView statusView;
     private TextView logView;
     private WebView webView;
-    private Button btnPlayLocal;
-
-    private MediaPlayer localPlayer;
-    private File lastAssembledFile;
 
     private final CaptureSession currentSession = new CaptureSession();
     private final AtomicBoolean collectInProgress = new AtomicBoolean(false);
@@ -209,13 +220,13 @@ public class MainActivity extends Activity {
         assembleParams.leftMargin = 8;
         topBar.addView(btnAssemble, assembleParams);
 
-        btnPlayLocal = makeButton("Плеер", ACCENT_BLUE);
-        btnPlayLocal.setOnClickListener(v -> toggleLocalPlayback());
-        LinearLayout.LayoutParams playParams =
+        Button btnCopyLog = makeButton("Копировать лог", ACCENT_BLUE);
+        btnCopyLog.setOnClickListener(v -> copyLogToClipboard());
+        LinearLayout.LayoutParams copyParams =
                 new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        playParams.leftMargin = 8;
-        topBar.addView(btnPlayLocal, playParams);
+        copyParams.leftMargin = 8;
+        topBar.addView(btnCopyLog, copyParams);
 
         root.addView(topBar);
 
@@ -228,23 +239,34 @@ public class MainActivity extends Activity {
 
         webView = new WebView(this);
         LinearLayout.LayoutParams webParams =
-                new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.3f);
+                new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.25f);
         root.addView(webView, webParams);
 
         ScrollView logScroll = new ScrollView(this);
         logScroll.setBackground(makeCardDrawable(PANEL_DARK, 16));
         logScroll.setPadding(16, 12, 16, 12);
         LinearLayout.LayoutParams logParams =
-                new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 0.7f);
+                new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 0.75f);
         logParams.topMargin = 12;
         root.addView(logScroll, logParams);
 
         logView = new TextView(this);
         logView.setTextColor(Color.parseColor(TEXT_MUTED));
         logView.setTextSize(11.5f);
+        logView.setTextIsSelectable(true);
         logScroll.addView(logView);
 
         setContentView(root);
+    }
+
+    private void copyLogToClipboard() {
+        String text = logView.getText() != null ? logView.getText().toString() : "";
+        ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        if (cm != null) {
+            cm.setPrimaryClip(ClipData.newPlainText("SunoDownloaderLog", text));
+            Toast.makeText(this, "Лог скопирован (" + text.length() + " симв.)", Toast.LENGTH_SHORT)
+                    .show();
+        }
     }
 
     private Button makeButton(String text, String hexColor) {
@@ -253,7 +275,7 @@ public class MainActivity extends Activity {
         b.setAllCaps(false);
         b.setTextColor(Color.parseColor(TEXT_LIGHT));
         b.setBackground(makeCardDrawable(hexColor, 16));
-        b.setPadding(20, 18, 20, 18);
+        b.setPadding(22, 18, 22, 18);
         return b;
     }
 
@@ -313,10 +335,9 @@ public class MainActivity extends Activity {
             @Override
             public void onLoadResource(WebView view, String url) {
                 super.onLoadResource(view, url);
-                if (url.contains("_sw-mango/manifest.m3u8")) {
+                if (url.contains("manifest.m3u8") || url.contains("_sw-mango")) {
                     currentSession.parseManifestUrl(url);
-                    appendLog("Manifest: segments=" + currentSession.expectedSegmentCount.get()
-                            + ", duration=" + currentSession.durationSec);
+                    appendLog("Resource: " + url);
                 } else if (url.contains("image_large_") || url.contains("/image_")) {
                     currentSession.coverUrl = url;
                 }
@@ -333,7 +354,7 @@ public class MainActivity extends Activity {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 String url = request.getUrl().toString();
-                if (url.contains("_sw-mango/manifest.m3u8")) {
+                if (url.contains("manifest.m3u8") || url.contains("_sw-mango")) {
                     currentSession.parseManifestUrl(url);
                 }
                 return super.shouldInterceptRequest(view, request);
@@ -388,17 +409,15 @@ public class MainActivity extends Activity {
         if (view == null) return;
         view.evaluateJavascript(
                 "(function(){"
-                        + "const a=document.querySelector('audio');"
-                        + "if(!a){"
-                        + "  const btns=[...document.querySelectorAll('button')];"
-                        + "  const playBtn=btns.find(b=>/play/i.test(b.getAttribute('aria-label')||''));"
-                        + "  if(playBtn)playBtn.click();"
-                        + "  console.log('AUDIO_PROBE: none');"
-                        + "  return;"
-                        + "}"
-                        + "a.muted=false;a.volume=1.0;"
-                        + "console.log('AUDIO_PROBE t='+a.currentTime.toFixed(1)+'/'+a.duration+' net='+a.networkState+' ready='+a.readyState+' err='+(a.error?a.error.code:0));"
-                        + "if(a.paused){a.play().catch(e=>console.log('PLAY_ERR:'+e));}"
+                        + "const els=[...document.querySelectorAll('audio,video')];"
+                        + "if(!els.length){console.log('MEDIA_PROBE: none');return;}"
+                        + "els.forEach((el,i)=>{"
+                        + "  el.muted=false;el.volume=1.0;"
+                        + "  console.log('MEDIA_PROBE#'+i+' tag='+el.tagName+' t='+el.currentTime.toFixed(1)+'/'+el.duration+' vol='+el.volume+' net='+el.networkState+' ready='+el.readyState+' err='+(el.error?el.error.code:0));"
+                        + "  if(el.paused){el.play().catch(e=>console.log('PLAY_ERR#'+i+':'+e));}"
+                        + "});"
+                        + "const res=performance.getEntriesByType('resource').filter(r=>r.name.includes('m3u8')||r.name.includes('mango')).slice(-3).map(r=>r.name);"
+                        + "if(res.length)console.log('RES_M3U8:'+res.join(' | '));"
                         + "})();",
                 null
         );
@@ -413,63 +432,6 @@ public class MainActivity extends Activity {
         setStatus("Загрузка страницы...");
         appendLog("Открытие: " + url);
         webView.loadUrl(url);
-    }
-
-    private void toggleLocalPlayback() {
-        if (localPlayer != null && localPlayer.isPlaying()) {
-            localPlayer.pause();
-            btnPlayLocal.setText("Плеер");
-            appendLog("Локальный плеер: пауза");
-            return;
-        }
-
-        File target = lastAssembledFile;
-        if (target == null || !target.exists()) {
-            File outDir = new File(getExternalFilesDir(null), "SunoDownloads");
-            String id = currentSession.contentId != null ? currentSession.contentId : "unknown";
-            target = new File(outDir, "track_" + id + ".mp4");
-        }
-        if (!target.exists()) {
-            appendLog("Локальный файл ещё не собран.");
-            return;
-        }
-
-        releaseLocalPlayer();
-        localPlayer = new MediaPlayer();
-        try {
-            localPlayer.setAudioAttributes(
-                    new AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_MEDIA)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                            .build());
-            localPlayer.setDataSource(target.getAbsolutePath());
-            localPlayer.setOnCompletionListener(mp -> {
-                btnPlayLocal.setText("Плеер");
-                appendLog("Локальный плеер: завершено");
-            });
-            localPlayer.prepare();
-            localPlayer.start();
-            btnPlayLocal.setText("Стоп");
-            appendLog("Локальный плеер: играет " + target.getName());
-        } catch (Exception e) {
-            appendLog("Ошибка локального плеера: " + e.getMessage());
-            releaseLocalPlayer();
-        }
-    }
-
-    private void releaseLocalPlayer() {
-        if (localPlayer != null) {
-            try {
-                localPlayer.stop();
-            } catch (Exception ignored) {
-            }
-            try {
-                localPlayer.release();
-            } catch (Exception ignored) {
-            }
-            localPlayer = null;
-        }
-        btnPlayLocal.setText("Плеер");
     }
 
     private void startFullCollectionAndAssemble() {
@@ -499,16 +461,18 @@ public class MainActivity extends Activity {
                         break;
                     }
                     if (elapsed >= MAX_COLLECT_TIMEOUT_MS) {
-                        appendLog("Таймаут ожидания (" + (MAX_COLLECT_TIMEOUT_MS / 1000)
-                                + "с). Собрано чанков: " + received
+                        appendLog("Таймаут (" + (MAX_COLLECT_TIMEOUT_MS / 1000)
+                                + "с). Собрано: " + received
                                 + ", moof=" + currentSession.moofChunks.get()
+                                + ", dup=" + currentSession.duplicateChunks.get()
                                 + ", байт=" + currentSession.totalBytes.get());
                         break;
                     }
 
                     final String progressText = "Сбор: " + received
                             + (expected > 0 ? ("/" + expected) : "")
-                            + " (moof=" + currentSession.moofChunks.get() + ")"
+                            + " (moof=" + currentSession.moofChunks.get()
+                            + ", dup=" + currentSession.duplicateChunks.get() + ")"
                             + (currentSession.swFetchFailed.get() ? " [FETCH_ERR]" : "")
                             + " (" + (elapsed / 1000) + "с)";
                     mainHandler.post(() -> setStatus(progressText));
@@ -523,9 +487,8 @@ public class MainActivity extends Activity {
 
                 AssembleResult result = assembleAndValidateCurrentSession();
                 if (result.success) {
-                    lastAssembledFile = result.outputFile;
                     downloadCoverIfAvailable(currentSession.coverUrl, result.outputFile.getParentFile());
-                    String publicLocation = publishToMusicSuno(result.outputFile);
+                    String publicLocation = publishMp4ToMusicSuno(result.outputFile);
                     mainHandler.post(() -> {
                         setStatus(result.prefix + ": " + result.outputFile.getName()
                                 + " (" + result.durationMs + " мс)");
@@ -548,30 +511,63 @@ public class MainActivity extends Activity {
         });
     }
 
-    private String normalizeMp4Name(String rawName) {
-        String base = rawName.replaceAll("(?i)(?:\\.m4a|\\.opus|\\.ogg|\\.mp4)+$", "");
-        if (base.isEmpty()) base = "track";
-        return base + ".mp4";
-    }
-
-    private String publishToMusicSuno(File sourceMp4) {
+    private String publishMp4ToMusicSuno(File sourceMp4) {
         if (sourceMp4 == null || !sourceMp4.exists()) {
             return "ошибка (исходный файл не найден)";
         }
 
-        String displayName = normalizeMp4Name(sourceMp4.getName());
-        String mimeType = "audio/mp4";
+        // Всегда сохраняем строго как .mp4 без подмен на .m4a / .opus
+        String rawName = sourceMp4.getName();
+        String displayName = rawName.endsWith(".mp4") ? rawName : (rawName + ".mp4");
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ContentResolver resolver = getContentResolver();
-            Uri targetUri = insertIntoMediaStore(resolver, MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-                    displayName, mimeType, sourceMp4);
-            if (targetUri != null) {
-                return targetUri.toString();
+            String[] attemptsUri = {
+                    MediaStore.Audio.Media.EXTERNAL_CONTENT_URI.toString(),
+                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI.toString()
+            };
+            String[] attemptsMime = {"audio/mp4", "video/mp4"};
+
+            Exception lastError = null;
+            for (int i = 0; i < attemptsUri.length; i++) {
+                Uri tableUri = Uri.parse(attemptsUri[i]);
+                String mime = attemptsMime[i];
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.MediaColumns.DISPLAY_NAME, displayName);
+                values.put(MediaStore.MediaColumns.MIME_TYPE, mime);
+                values.put(MediaStore.MediaColumns.RELATIVE_PATH,
+                        Environment.DIRECTORY_MUSIC + "/" + PUBLIC_SUBDIR);
+                values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+
+                Uri itemUri = null;
+                try {
+                    itemUri = resolver.insert(tableUri, values);
+                    if (itemUri == null) continue;
+                    try (InputStream in = new FileInputStream(sourceMp4);
+                         OutputStream out = resolver.openOutputStream(itemUri)) {
+                        if (out == null) {
+                            resolver.delete(itemUri, null, null);
+                            continue;
+                        }
+                        copyStream(in, out);
+                        out.flush();
+                    }
+                    ContentValues done = new ContentValues();
+                    done.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                    resolver.update(itemUri, done, null, null);
+                    return itemUri.toString() + " (" + mime + ")";
+                } catch (Exception e) {
+                    lastError = e;
+                    if (itemUri != null) {
+                        try {
+                            resolver.delete(itemUri, null, null);
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }
             }
-            Uri videoUri = insertIntoMediaStore(resolver, MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
-                    displayName, "video/mp4", sourceMp4);
-            return videoUri != null ? videoUri.toString() : "ошибка MediaStore.insert";
+            return "ошибка MediaStore: "
+                    + (lastError != null ? lastError.getClass().getSimpleName() + ": " + lastError.getMessage() : "unknown");
         } else {
             @SuppressWarnings("deprecation")
             File publicDir = new File(
@@ -589,48 +585,6 @@ public class MainActivity extends Activity {
             } catch (IOException e) {
                 return "ошибка копирования: " + e.getMessage();
             }
-        }
-    }
-
-    private Uri insertIntoMediaStore(
-            ContentResolver resolver, Uri collection, String displayName, String mimeType, File src) {
-        ContentValues values = new ContentValues();
-        values.put(MediaStore.MediaColumns.DISPLAY_NAME, displayName);
-        values.put(MediaStore.MediaColumns.MIME_TYPE, mimeType);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            values.put(MediaStore.MediaColumns.RELATIVE_PATH,
-                    Environment.DIRECTORY_MUSIC + "/" + PUBLIC_SUBDIR);
-            values.put(MediaStore.MediaColumns.IS_PENDING, 1);
-        }
-
-        Uri uri = null;
-        try {
-            uri = resolver.insert(collection, values);
-            if (uri == null) return null;
-            try (InputStream in = new FileInputStream(src);
-                 OutputStream out = resolver.openOutputStream(uri)) {
-                if (out == null) {
-                    resolver.delete(uri, null, null);
-                    return null;
-                }
-                copyStream(in, out);
-                out.flush();
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                ContentValues done = new ContentValues();
-                done.put(MediaStore.MediaColumns.IS_PENDING, 0);
-                resolver.update(uri, done, null, null);
-            }
-            return uri;
-        } catch (Exception e) {
-            if (uri != null) {
-                try {
-                    resolver.delete(uri, null, null);
-                } catch (Exception ignored) {
-                }
-            }
-            appendLog("MediaStore fallback err: " + e.getMessage());
-            return null;
         }
     }
 
@@ -801,8 +755,8 @@ public class MainActivity extends Activity {
         mainHandler.post(() -> {
             String prev = logView.getText().toString();
             String next = prev.isEmpty() ? line : (prev + "\n" + line);
-            if (next.length() > 12_000) {
-                next = next.substring(next.length() - 12_000);
+            if (next.length() > 24_000) {
+                next = next.substring(next.length() - 24_000);
             }
             logView.setText(next);
         });
@@ -811,7 +765,6 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
-        releaseLocalPlayer();
         ioExecutor.shutdownNow();
         if (webView != null) {
             webView.destroy();
@@ -823,11 +776,18 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void onMseChunk(
-                int chunkIdx, int partIdx, int totalParts, int totalLen, int isInit, String kind, String b64) {
+                int chunkIdx,
+                int partIdx,
+                int totalParts,
+                int totalLen,
+                int isInit,
+                String kind,
+                String sbMime,
+                String b64) {
             try {
                 byte[] decoded = Base64.decode(b64, Base64.DEFAULT);
                 currentSession.acceptPart(
-                        chunkIdx, partIdx, totalParts, totalLen, isInit == 1, kind, decoded);
+                        chunkIdx, partIdx, totalParts, totalLen, isInit == 1, kind, sbMime, decoded);
             } catch (Exception e) {
                 appendLog("Bridge decode err: " + e.getMessage());
             }
@@ -855,10 +815,11 @@ public class MainActivity extends Activity {
         final AtomicBoolean swFetchFailed = new AtomicBoolean(false);
         final AtomicInteger expectedSegmentCount = new AtomicInteger(0);
         final AtomicInteger moofChunks = new AtomicInteger(0);
+        final AtomicInteger duplicateChunks = new AtomicInteger(0);
         final AtomicLong totalBytes = new AtomicLong(0);
         final ConcurrentHashMap<Integer, byte[]> chunks = new ConcurrentHashMap<>();
         private final ConcurrentHashMap<Integer, PartAssembler> pendingParts = new ConcurrentHashMap<>();
-        private final Set<String> seenHashes = new HashSet<>();
+        private final Set<String> seenChunkHashes = new HashSet<>();
 
         void reset(String newContentId) {
             this.contentId = newContentId;
@@ -869,11 +830,12 @@ public class MainActivity extends Activity {
             this.swFetchFailed.set(false);
             this.expectedSegmentCount.set(0);
             this.moofChunks.set(0);
+            this.duplicateChunks.set(0);
             this.totalBytes.set(0);
             this.chunks.clear();
             this.pendingParts.clear();
-            synchronized (seenHashes) {
-                seenHashes.clear();
+            synchronized (seenChunkHashes) {
+                seenChunkHashes.clear();
             }
         }
 
@@ -903,10 +865,11 @@ public class MainActivity extends Activity {
                 int totalLen,
                 boolean isInit,
                 String kind,
+                String sbMime,
                 byte[] partBytes) {
             lastChunkTimeMs = System.currentTimeMillis();
             if (totalParts <= 1) {
-                storeCompletedChunk(chunkIdx, isInit, kind, partBytes);
+                storeCompletedChunk(chunkIdx, isInit, kind, sbMime, partBytes);
                 return;
             }
             PartAssembler asm =
@@ -914,29 +877,17 @@ public class MainActivity extends Activity {
             asm.put(partIdx, partBytes);
             if (asm.isComplete()) {
                 pendingParts.remove(chunkIdx);
-                storeCompletedChunk(chunkIdx, isInit, kind, asm.assemble());
+                storeCompletedChunk(chunkIdx, isInit, kind, sbMime, asm.assemble());
             }
         }
 
-        private String sha256Hex(byte[] data) {
-            try {
-                MessageDigest md = MessageDigest.getInstance("SHA-256");
-                byte[] digest = md.digest(data);
-                StringBuilder sb = new StringBuilder(digest.length * 2);
-                for (byte b : digest) {
-                    sb.append(String.format(Locale.ROOT, "%02x", b));
-                }
-                return sb.toString();
-            } catch (Exception e) {
-                return data.length + ":" + data[0];
-            }
-        }
-
-        private void storeCompletedChunk(int chunkIdx, boolean isInit, String kind, byte[] data) {
+        private void storeCompletedChunk(
+                int chunkIdx, boolean isInit, String kind, String sbMime, byte[] data) {
             if (data == null || data.length == 0) return;
             String hash = sha256Hex(data);
-            synchronized (seenHashes) {
-                if (!seenHashes.add(hash)) {
+            synchronized (seenChunkHashes) {
+                if (!seenChunkHashes.add(hash)) {
+                    duplicateChunks.incrementAndGet();
                     return;
                 }
             }
@@ -950,6 +901,20 @@ public class MainActivity extends Activity {
                 if ("moof".equals(kind)) {
                     this.moofChunks.incrementAndGet();
                 }
+            }
+        }
+
+        private static String sha256Hex(byte[] data) {
+            try {
+                MessageDigest md = MessageDigest.getInstance("SHA-256");
+                byte[] digest = md.digest(data);
+                StringBuilder sb = new StringBuilder(digest.length * 2);
+                for (byte b : digest) {
+                    sb.append(String.format(Locale.ROOT, "%02x", b));
+                }
+                return sb.toString();
+            } catch (Exception e) {
+                return Integer.toHexString(data.length) + ":" + data[0];
             }
         }
 
