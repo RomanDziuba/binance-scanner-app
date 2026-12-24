@@ -534,9 +534,10 @@ public class MainActivity extends Activity {
                     fos.flush();
                 }
 
-                if (written < MIN_VALID_FILE_BYTES) {
-                    appendLog("Direct DL слишком мал: " + written + " Б");
-                    mainHandler.post(() -> setStatus("Файл слишком мал (" + written + " Б)"));
+                final long finalWritten = written;
+                if (finalWritten < MIN_VALID_FILE_BYTES) {
+                    appendLog("Direct DL слишком мал: " + finalWritten + " Б");
+                    mainHandler.post(() -> setStatus("Файл слишком мал (" + finalWritten + " Б)"));
                     return;
                 }
 
@@ -570,8 +571,9 @@ public class MainActivity extends Activity {
                     ).show();
                 });
             } catch (Exception e) {
-                appendLog("Direct DL err: " + e.getClass().getSimpleName() + ": " + e.getMessage());
-                mainHandler.post(() -> setStatus("Ошибка загрузки: " + e.getMessage()));
+                final String errMsg = e.getClass().getSimpleName() + ": " + e.getMessage();
+                appendLog("Direct DL err: " + errMsg);
+                mainHandler.post(() -> setStatus("Ошибка загрузки: " + errMsg));
             } finally {
                 if (conn != null) conn.disconnect();
                 if (tempFile.exists()) {
